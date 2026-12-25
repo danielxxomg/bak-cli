@@ -144,7 +144,14 @@ impl AppContext {
         }
         #[cfg(windows)]
         {
-            "dacl-present-unverified".to_owned()
+            use bak_os::{WindowsAclStatus, inspect_private_dir_acl};
+            match inspect_private_dir_acl(&self.paths.store_dir) {
+                Ok(WindowsAclStatus::ProtectedUserSidOnly) => "user-sid-dacl".to_owned(),
+                Ok(WindowsAclStatus::UnprotectedOrBroad) => "dacl-present-unverified".to_owned(),
+                Ok(WindowsAclStatus::MissingDacl | WindowsAclStatus::Unsupported) | Err(_) => {
+                    "unknown".to_owned()
+                }
+            }
         }
         #[cfg(not(any(unix, windows)))]
         {

@@ -3612,14 +3612,14 @@ fn build_store_permissions_check(
             hint: None,
         }
     } else if mode == "dacl-present-unverified" {
-        let msg = "snapshot store directory DACL is present but owner-SID protection is not yet verified (dacl-present-unverified)".to_owned();
+        let msg = "snapshot store directory DACL is unprotected or grants broader access than the current user SID (dacl-present-unverified)".to_owned();
         warnings.push(msg.clone());
         DoctorCheckWire {
             id: "store-permissions".to_owned(),
             status: WireCheckStatus::Warn,
             message: msg,
             hint: Some(
-                "verify store directory ACLs manually with icacls until full user-SID verification is implemented"
+                "restrict store directory ACLs with `icacls` so only your user SID has access with inheritance disabled"
                     .to_owned(),
             ),
         }
@@ -4230,7 +4230,17 @@ mod tests {
     }
 
     #[test]
-    fn doctor_store_permissions_should_warn_honestly_for_dacl_present_unverified() {
+    fn doctor_store_permissions_should_pass_for_user_sid_dacl() {
+        let mut warnings = Vec::new();
+        let check = build_store_permissions_check(true, "user-sid-dacl", &mut warnings);
+        assert_eq!(check.status, WireCheckStatus::Pass);
+        assert!(check.message.contains("user-sid-dacl"));
+        assert!(check.hint.is_none());
+        assert_eq!(warnings, Vec::<String>::new());
+    }
+
+    #[test]
+    fn doctor_store_permissions_should_warn_with_icacls_for_dacl_present_unverified() {
         let mut warnings = Vec::new();
         let check = build_store_permissions_check(true, "dacl-present-unverified", &mut warnings);
         assert_eq!(check.status, WireCheckStatus::Warn);
@@ -4241,6 +4251,15 @@ mod tests {
                 .as_deref()
                 .is_some_and(|h| h.contains("icacls") && !h.contains("chmod"))
         );
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn doctor_store_permissions_should_warn_for_unknown_mode() {
+        let mut warnings = Vec::new();
+        let check = build_store_permissions_check(true, "unknown", &mut warnings);
+        assert_eq!(check.status, WireCheckStatus::Warn);
+        assert!(check.message.contains("unknown"));
         assert_eq!(warnings.len(), 1);
     }
 

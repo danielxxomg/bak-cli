@@ -92,7 +92,7 @@ Please include:
 ### Config Isolation & Memory Safety
 
 - **Read-only v2 config loading:** `bak/v2/config.toml` is loaded strictly read-only (never created or migrated on read). Legacy v1 `~/.config/bak/` is never mutated.
-- **No unsafe code by default:** `unsafe_code = "forbid"` is set at the workspace level (`bak-core`, `bak-cas`, `bak-mcp`, `bak-cli`). Only `bak-os` overrides to `deny`, containing exactly 3 scoped `#[expect(unsafe_code, reason = ...)]` blocks with `// SAFETY:` invariants in `crates/bak-os/src/fs.rs` (`ReplaceFileW`, `GetFileSecurityW`, `GetSecurityDescriptorDacl`).
+- **No unsafe code by default:** `unsafe_code = "forbid"` is set at the workspace level (`bak-core`, `bak-cas`, `bak-mcp`, `bak-cli`). Only `bak-os` overrides to `deny`, containing 15 scoped `#[expect(unsafe_code, reason = ...)]` blocks with `// SAFETY:` invariants inside the `#[cfg(windows)]` module of `crates/bak-os/src/fs.rs` (`ReplaceFileW` and Win32 process-token / protected user-SID-only DACL enforcement and verification).
 - **Panic hygiene:** `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, and `dbg_macro` are denied in production crates. Release builds use `panic = "unwind"` for clean temp-file and lock cleanup on drop.
 - **Zero C/C++ build dependencies:** uses `sha2`, `flate2` with pure-Rust `zlib-rs`, `std::fs::File::{lock, try_lock}`, `walkdir`, and `globset`.
 
@@ -111,6 +111,6 @@ Please include:
 
 ## Known Limitations (`v2.0.0-alpha.3`)
 
-- **Windows DACL check (alpha.3):** `verify_dacl_present` in `crates/bak-os/src/fs.rs` currently checks that the store directory carries an explicit non-NULL DACL. Full user-SID protected-DACL verification (requiring `Win32_System_Threading` / `OpenProcessToken` and live Windows CI verification) is tracked for pre-GA.
+- **Windows DACL enforcement and verification:** `crates/bak-os/src/fs.rs` now enforces and verifies protected user-SID-only DACLs (`SE_DACL_PROTECTED`, non-empty, non-inherited `ACCESS_ALLOWED_ACE` entries restricted to the current process user SID via `OpenProcessToken`/`GetTokenInformation` and `SetNamedSecurityInfoW`/`GetNamedSecurityInfoW`), surfaced by `bak status` and `bak doctor` through `inspect_private_dir_acl` (`user-sid-dacl` when verified, `dacl-present-unverified` when unprotected or overly broad, `unknown` when missing/unsupported/unreadable). Live Windows CI verification of this implementation runs on the next push to `main`.
 - **Unsigned Wave 1 binaries:** Wave 1 binaries are unsigned (`$0` cost) and verified via `checksums.txt` and `gh attestation verify`. Paid macOS notarization and Windows Authenticode signing are Wave 2 triggers documented in [`docs/RELEASE.md`](docs/RELEASE.md).
 - **Local storage at rest:** local CAS snapshots are compressed with gzip and protected by OS filesystem permissions, not encrypted at rest; rely on OS full-disk encryption for local confidentiality. Portable export bundles use `age` encryption.
