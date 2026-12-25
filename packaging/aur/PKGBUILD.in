@@ -1,9 +1,12 @@
 # Maintainer: danielxxomg <150471793+danielxxomg@users.noreply.github.com>
-# Template: replace __VERSION__ and run `updpkgsums` + `makepkg --printsrcinfo > .SRCINFO`
-# before pushing to AUR. Never commit placeholder checksums or invent hashes.
+# Template: replace __PKGVER__ (Arch forbids hyphens, e.g. 2.0.0alpha3) and
+# __TAG__ (exact GitHub release version, e.g. 2.0.0-alpha.3), then run
+# `updpkgsums` + `makepkg --printsrcinfo > .SRCINFO` before pushing to AUR.
+# Never commit placeholder checksums or invent hashes.
 
 pkgname=bak-cli-bin
-pkgver=__VERSION__
+pkgver=__PKGVER__
+_tag=__TAG__
 pkgrel=1
 pkgdesc='Local-first history, undo, and encrypted bundles for AI agent configs'
 arch=('x86_64' 'aarch64')
@@ -17,10 +20,10 @@ provides=('bak')
 conflicts=('bak')
 options=(!debug !strip)
 source_x86_64=(
-  "$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/bak-$pkgver-x86_64-unknown-linux-gnu.tar.gz"
+  "$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$_tag/bak-$_tag-x86_64-unknown-linux-gnu.tar.gz"
 )
 source_aarch64=(
-  "$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/bak-$pkgver-aarch64-unknown-linux-gnu.tar.gz"
+  "$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$_tag/bak-$_tag-aarch64-unknown-linux-gnu.tar.gz"
 )
 sha256sums_x86_64=(
   '__SHA256_LINUX_X86_64__'
@@ -40,7 +43,7 @@ package() {
       ;;
   esac
 
-  local _dir="$srcdir/bak-$pkgver-$_target"
+  local _dir="$srcdir/bak-$_tag-$_target"
   install -Dm755 "$_dir/bak" "$pkgdir/usr/bin/bak"
   install -Dm644 "$_dir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$_dir/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"

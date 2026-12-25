@@ -2,13 +2,17 @@
 
 Safe, cross-OS (Linux, macOS, Windows) local history, instant undo, and encrypted migration bundles for AI coding agent configurations.
 
-> **Status:** `v2.0.0-alpha.2` Wave 1 release candidate on `main`. Legacy Go v1 (`v1.4.1` latest, `v1.5.0-rc3` HEAD) is archived at git tag `archive/v1.5.0-rc3`.
+> **Status:** `v2.0.0-alpha.3` published pre-release (`crates.io` and Official MCP Registry live; `v1.4.1` remains GitHub Latest until `v2.0.0` GA). Legacy Go v1 (`v1.4.1` latest, `v1.5.0-rc3` HEAD) is archived at git tag `archive/v1.5.0-rc3`.
 
 mcp-name: io.github.danielxxomg/bak
 
 ## Quickstart
 
 ```bash
+# Install the published pre-release from crates.io
+cargo install bak-cli --version 2.0.0-alpha.3 --locked
+
+# Or build from source
 cargo build -p bak-cli --release --locked
 ./target/release/bak status
 ./target/release/bak snap --if-changed
@@ -17,6 +21,8 @@ cargo build -p bak-cli --release --locked
 ./target/release/bak undo --dry-run
 ./target/release/bak doctor
 ```
+
+> **Note:** AUR `bak-cli-bin` publication is currently blocked because Arch Linux AUR account registrations remain closed (2026).
 
 All commands support `--json` (`schema_version: 1`; see [schemas/v1/README.md](schemas/v1/README.md)). See [docs/RELEASE.md](docs/RELEASE.md) for the Wave 1 release and packaging checklist.
 

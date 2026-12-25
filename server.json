@@ -28,10 +28,9 @@
   ],
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
-      "status": "draft",
-      "publisherPlaceholder": "io.github.danielxxomg/bak",
-      "versionPlaceholder": "2.0.0-alpha.3",
-      "publishNotes": "Draft manifest only. Before publishing via mcp-publisher: confirm crates.io package name availability, replace 2.0.0-alpha.3 with the released version, keep readme = \"../../README.md\" in crates/bak-cli/Cargo.toml with visible 'mcp-name: io.github.danielxxomg/bak' text (crates.io strips HTML comments), and run `mcp-publisher validate` against the live schema.",
+      "status": "active",
+      "releaseChannel": "prerelease",
+      "cratesIoPackage": "bak-cli",
       "transportSecurity": {
         "networkAccess": false,
         "credentialRedaction": "always",

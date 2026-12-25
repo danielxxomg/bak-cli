@@ -4,6 +4,17 @@ Wave 1 uses a **`$0` native 6-target GitHub Actions matrix** ([`.github/workflow
 
 We intentionally use a 3-job workflow (`resolve` -> `build` -> `publish`) rather than `cargo-dist` so that `contents: write`, `id-token: write`, and `attestations: write` exist **only** on the `publish` job (no checkout, no `cargo`, and no third-party release action).
 
+## Live Channel Status
+
+| Channel | Status | Notes |
+| --- | --- | --- |
+| GitHub Releases | `v2.0.0-alpha.3` pre-release live | `v1.4.1` remains Latest until `v2.0.0` GA |
+| `crates.io` | Live @ `2.0.0-alpha.3` | All 5 crates published (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`) |
+| Official MCP Registry | Active @ `2.0.0-alpha.3` | `io.github.danielxxomg/bak` (prerelease) |
+| AUR (`bak-cli-bin`) | Blocked | Arch Linux AUR registrations closed indefinitely in 2026; template kept ready |
+| Homebrew (`danielxxomg/bak-cli-tap`) | Held @ `1.4.1` | Held until `v2.0.0` GA |
+| WinGet (`danielxxomg.bak`) / Scoop | Held until GA | Templates ready under `packaging/` |
+
 ## Archive Layout & Verification
 
 Each release builds 6 native archives rooted at `bak-<VERSION>-<TARGET>/` containing `bak` (or `bak.exe`), `LICENSE`, `README.md`, `server.json`, and `schemas/v1/`:
@@ -88,7 +99,8 @@ mise use -g "ubi:danielxxomg/bak-cli[exe=bak,matching=x86_64-unknown-linux-gnu]"
    - `actions/attest-build-provenance@v3` is migrated to `actions/attest@v4.2.2` (`node24`, default SLSA build provenance mode).
    - `.github/dependabot.yml` tracks `cargo` and `github-actions` updates; refresh SHAs and verify `action.yml` inputs when bumping majors.
 4. **AUR (`bak-cli-bin` — `bak` and `bak-bin` are already taken on AUR):**
-   - Copy `packaging/aur/PKGBUILD.in` to the AUR repo as `PKGBUILD` (installs `bak`, `LICENSE`, `README.md`, `server.json`, and `schemas/v1/`), substitute `__VERSION__`, and run:
+   - **Currently blocked:** Arch Linux AUR registrations are closed indefinitely in 2026. Keep the template ready for when submissions open.
+   - Copy `packaging/aur/PKGBUILD.in` to the AUR repo as `PKGBUILD` (installs `bak`, `LICENSE`, `README.md`, `server.json`, and `schemas/v1/`), substitute `__PKGVER__` (no hyphens, e.g. `2.0.0alpha3`) and `__TAG__` (exact release tag version, e.g. `2.0.0-alpha.3`), and run:
      ```bash
      updpkgsums
      makepkg --printsrcinfo > .SRCINFO
@@ -105,9 +117,9 @@ mise use -g "ubi:danielxxomg/bak-cli[exe=bak,matching=x86_64-unknown-linux-gnu]"
    - Render `packaging/scoop/bak.json.in` into `bucket/bak.json` and run `scoop checkver` / JSON validation.
    - Verify `crates.io` package names and publish in DAG order (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`) if publishing crates. All workspace crates declare `readme = "../../README.md"`, `keywords`, `categories`, and explicit path-dep `version` values.
 7. **Official MCP Registry (`server.json`):**
-   - Confirm `crates/bak-cli/Cargo.toml` keeps `readme = "../../README.md"` and `README.md` contains visible `mcp-name: io.github.danielxxomg/bak` text (not an HTML comment; crates.io strips HTML comments).
-   - Replace placeholder version and remove draft `_meta` notes in `server.json`.
-   - Run `mcp-publisher validate` against the live schema, then publish.
+   - `io.github.danielxxomg/bak` is active at `2.0.0-alpha.3` (prerelease).
+   - For future releases, confirm `crates/bak-cli/Cargo.toml` keeps `readme = "../../README.md"` and `README.md` contains visible `mcp-name: io.github.danielxxomg/bak` text (not an HTML comment; crates.io strips HTML comments).
+   - Update `version` and `packages[0].version` in `server.json`, run `mcp-publisher validate` against the live schema, then publish.
 8. **Companion: `omarchy-bak-plugin`:**
    - Only after AUR `bak-cli-bin` is live (so README uses `omarchy pkg aur add bak-cli-bin`, zero `curl | sh`, zero unpinned git install).
    - Pure QML + `manifest.json` + `LICENSE` + `README.md` (with `"No sudo or pkexec is required."` and uninstall steps) + root `preview.gif` (accepted by `omacom/omarchy-plugin-marketplace` live HEAD `9919679adf7c`).
