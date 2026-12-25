@@ -1,0 +1,32 @@
+---
+source: crates/bak-cas/tests/cas_workflow.rs
+expression: json
+---
+{
+  "format_version": 1,
+  "snapshot_id": "snap_20251225T052710Z_b3f622cd",
+  "created_at_unix": 1766640430,
+  "reason": "manual",
+  "label": "baseline",
+  "contains_credentials": false,
+  "contains_rotating_auth": false,
+  "entries": [
+    {
+      "path": ".config/opencode/opencode.json",
+      "kind": "regular",
+      "size": 42,
+      "mtime_unix": 1766640400,
+      "mode": 384,
+      "digest": "ec95f48b19fa8c42ebb341f87d546f94f3db3e28a42ae89ea4ce789c02ff2dc1"
+    },
+    {
+      "path": ".claude/skills/custom",
+      "kind": "symlink",
+      "symlink_target": "../../shared/custom",
+      "size": 19,
+      "mtime_unix": 1766640401,
+      "mode": 511,
+      "digest": null
+    }
+  ]
+}
