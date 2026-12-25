@@ -3,7 +3,7 @@
 //! All error messages start lowercase, include operation context, and never
 //! embed file contents, secrets, tokens, raw usernames, or home paths.
 
-use bak_core::{CoreError, FsError};
+use bak_core::{CipherError, CoreError, FsError};
 use thiserror::Error;
 
 /// Unified error type returned by `bak-cas` operations.
@@ -15,6 +15,9 @@ pub enum CasError {
     /// Filesystem port failure from [`bak_core::SafeFs`].
     #[error(transparent)]
     Fs(#[from] FsError),
+    /// Cipher port failure from [`bak_core::BundleCipher`].
+    #[error(transparent)]
+    Cipher(#[from] CipherError),
     /// Re-hashed decompressed blob did not match its expected SHA-256 digest.
     #[error("verify blob integrity: sha256 mismatch for {digest_prefix}")]
     IntegrityMismatch {
@@ -114,6 +117,36 @@ pub enum CasError {
         /// Redacted invariant failure context.
         context: String,
     },
+    /// Encrypted or framed bundle violated structural invariants.
+    #[error("parse bundle: {context}")]
+    BundleFormat {
+        /// Redacted bundle format failure context.
+        context: String,
+    },
+    /// Bundle carried an unsupported `format_version`.
+    #[error("parse bundle: unsupported format_version {version}")]
+    UnsupportedBundleVersion {
+        /// Encountered bundle format version integer.
+        version: u32,
+    },
+    /// Bundle plaintext or ciphertext exceeded the configured size cap.
+    #[error("bundle codec: payload exceeds limit of {max_bytes} bytes")]
+    BundleTooLarge {
+        /// Configured bundle size ceiling in bytes.
+        max_bytes: u64,
+    },
+    /// Framed bundle header exceeded the hard header length cap.
+    #[error("parse bundle: header exceeds limit of {max_bytes} bytes")]
+    BundleHeaderTooLarge {
+        /// Configured header length ceiling in bytes.
+        max_bytes: usize,
+    },
+    /// Bundle payload bytes did not match the declared SHA-256 digest or byte length.
+    #[error("verify bundle: {context}")]
+    BundleIntegrityMismatch {
+        /// Redacted integrity failure context.
+        context: String,
+    },
 }
 
 #[cfg(test)]
@@ -170,6 +203,16 @@ mod tests {
             CasError::StoreLocked,
             CasError::InvalidState {
                 context: "duplicate entry".to_owned(),
+            },
+            CasError::Cipher(CipherError::InvalidRecipient),
+            CasError::BundleFormat {
+                context: "bad magic".to_owned(),
+            },
+            CasError::UnsupportedBundleVersion { version: 9 },
+            CasError::BundleTooLarge { max_bytes: 1024 },
+            CasError::BundleHeaderTooLarge { max_bytes: 1024 },
+            CasError::BundleIntegrityMismatch {
+                context: "sha256 mismatch".to_owned(),
             },
         ];
 

@@ -18,6 +18,9 @@ similar.workspace = true
 indexmap.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
+age.workspace = true
+aho-corasick.workspace = true
+regex-lite.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
