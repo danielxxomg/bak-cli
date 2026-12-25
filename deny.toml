@@ -20,12 +20,14 @@ allow = [
 multiple-versions = "warn"
 wildcards = "deny"
 deny = [
-    { name = "blake3", reason = "Use sha2 (reused from age) to avoid non-optional cc build dep." },
-    { name = "zstd", reason = "Use flate2 with zlib-rs to avoid non-optional cc/pkg-config build deps." },
-    { name = "zstd-sys", reason = "Use flate2 with zlib-rs to avoid C build deps." },
-    { name = "fs4", reason = "Use std::fs::File::{lock, try_lock} (stable since Rust 1.89)." },
-    { name = "fs2", reason = "Use std::fs::File::{lock, try_lock} (stable since Rust 1.89)." },
-    { name = "secrecy", reason = "Unmaintained since 2024; use zeroize with SecretBytes newtype." },
+    { crate = "blake3", reason = "Use sha2 (reused from age) to avoid non-optional cc build dep." },
+    { crate = "zstd", reason = "Use flate2 with zlib-rs to avoid non-optional cc/pkg-config build deps." },
+    { crate = "zstd-sys", reason = "Use flate2 with zlib-rs to avoid C build deps." },
+    { crate = "fs4", reason = "Use std::fs::File::{lock, try_lock} (stable since Rust 1.89)." },
+    { crate = "fs2", reason = "Use std::fs::File::{lock, try_lock} (stable since Rust 1.89)." },
+    # Scoped exception: `secrecy v0.10.3` is pulled transitively via `age-core 0.13.0`
+    # (from `age 0.13.0`). Never imported directly by `bak-*`, which uses `zeroize`.
+    { crate = "secrecy", wrappers = ["age-core"], reason = "Unmaintained since 2024; use zeroize with SecretBytes newtype (allowed only via age-core)." },
 ]
 
 [sources]

@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["backup", "filesystem", "scheduler", "cross-platform", "acl"]
+categories = ["filesystem", "os"]
 description = "Cross-OS hardened filesystem, locking, native schedulers, and test isolation for bak."
 
 [features]
@@ -16,7 +19,7 @@ name = "fs_contract"
 required-features = ["test-util"]
 
 [dependencies]
-bak-core = { path = "../bak-core" }
+bak-core = { version = "2.0.0-alpha.3", path = "../bak-core" }
 etcetera.workspace = true
 globset.workspace = true
 tempfile.workspace = true

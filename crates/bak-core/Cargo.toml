@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["backup", "ai-agents", "config", "history", "domain"]
+categories = ["config", "development-tools"]
 description = "Pure domain types, type-state guards, and port traits for bak."
 
 [dependencies]
