@@ -582,7 +582,7 @@ mod imp {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, UNIX_EPOCH};
 
     use bak_core::error::FsError;
     use bak_core::ports::{DirEntry, LockGuard, SafeFs};
