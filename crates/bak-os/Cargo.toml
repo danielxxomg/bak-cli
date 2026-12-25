@@ -12,7 +12,7 @@ description = "Cross-OS hardened filesystem, locking, native schedulers, and tes
 
 [features]
 default = []
-test-util = []
+test-util = ["dep:tempfile"]
 
 [[test]]
 name = "fs_contract"
@@ -22,14 +22,18 @@ required-features = ["test-util"]
 bak-core = { version = "2.0.0-alpha.3", path = "../bak-core" }
 etcetera.workspace = true
 globset.workspace = true
-tempfile.workspace = true
+tempfile = { workspace = true, optional = true }
 walkdir.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+tempfile.workspace = true
 windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints.rust]
 # Overrides workspace `forbid` so isolated platform shims can use audited `#[expect(unsafe_code)]`.
