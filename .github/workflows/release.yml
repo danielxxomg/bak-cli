@@ -1,0 +1,312 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to build and draft-release (e.g. v2.0.0-alpha.1). Leave empty for a dry-run build of the selected ref.'
+        required: false
+        type: string
+
+# Least privilege by default; write/OIDC/attestation scopes live only on `publish`.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  resolve:
+    name: Resolve release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.meta.outputs.ref }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      is_release: ${{ steps.meta.outputs.is_release }}
+    steps:
+      # TODO: Pin all actions to full commit SHAs before v2.0.0 public release.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Validate tag and workspace version
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          cargo_version="$(
+            python3 - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as fh:
+              print(tomllib.load(fh)["workspace"]["package"]["version"])
+          PY
+          )"
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            tag="$GITHUB_REF_NAME"
+            is_release="true"
+            ref="refs/tags/$tag"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+            is_release="true"
+            ref="refs/tags/$tag"
+          else
+            tag=""
+            is_release="false"
+            ref=""
+          fi
+
+          if [[ "$is_release" == "true" ]]; then
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::tag must match semver vX.Y.Z[-prerelease][+build]"
+              exit 1
+            fi
+            version="${tag#v}"
+            if [[ "$version" != "$cargo_version" ]]; then
+              echo "::error::tag version ($version) does not match Cargo.toml workspace version ($cargo_version)"
+              exit 1
+            fi
+            server_version="$(
+              python3 - <<'PY'
+          import json
+          with open("server.json", "r", encoding="utf-8") as fh:
+              print(json.load(fh)["version"])
+          PY
+            )"
+            if [[ "$server_version" != "$version" ]]; then
+              echo "::warning::server.json version ($server_version) differs from release version ($version); update before MCP Registry publish"
+            fi
+          else
+            version="$cargo_version"
+          fi
+
+          is_prerelease="false"
+          version_no_build="${version%%+*}"
+          if [[ "$version_no_build" == *-* ]]; then
+            is_prerelease="true"
+          fi
+
+          {
+            echo "ref=$ref"
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "is_prerelease=$is_prerelease"
+            echo "is_release=$is_release"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: resolve
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            archive_ext: tar.gz
+            bin_name: bak
+          # Note: ubuntu-24.04-arm is free on public repos. If unavailable on a private plan,
+          # switch runner to ubuntu-latest and cross-compile via `cargo-zigbuild` (see docs/RELEASE.md).
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            archive_ext: tar.gz
+            bin_name: bak
+          # Note: Avoid retired macos-13. If macos-15-intel is unavailable, fall back to
+          # `macos-latest` with `rustup target add x86_64-apple-darwin` (see docs/RELEASE.md).
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            archive_ext: tar.gz
+            bin_name: bak
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            archive_ext: tar.gz
+            bin_name: bak
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            archive_ext: zip
+            bin_name: bak.exe
+          # Note: If windows-11-arm is unavailable on your plan, cross-compile on windows-latest
+          # with `rustup target add aarch64-pc-windows-msvc` and MSVC ARM64 tools (see docs/RELEASE.md).
+          - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            archive_ext: zip
+            bin_name: bak.exe
+    steps:
+      # TODO: Pin all actions to full commit SHAs before v2.0.0 public release.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.ref || github.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+          targets: ${{ matrix.target }}
+
+      - name: Build release binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p bak-cli --target "$TARGET"
+
+      - name: Package Unix archive
+        if: matrix.archive_ext == 'tar.gz'
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          set -euo pipefail
+          archive_base="bak-${VERSION}-${TARGET}"
+          stage="${RUNNER_TEMP}/stage/${archive_base}"
+          rm -rf "$stage" dist
+          mkdir -p "$stage/schemas" dist
+
+          install -m 0755 "target/${TARGET}/release/${BIN_NAME}" "${stage}/${BIN_NAME}"
+          cp LICENSE README.md server.json "${stage}/"
+          cp -R schemas/v1 "${stage}/schemas/v1"
+
+          "${stage}/${BIN_NAME}" --version
+
+          tar -C "${RUNNER_TEMP}/stage" -czf "dist/${archive_base}.tar.gz" "${archive_base}"
+
+      - name: Package Windows archive
+        if: matrix.archive_ext == 'zip'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archiveBase = "bak-$env:VERSION-$env:TARGET"
+          $stage = Join-Path $env:RUNNER_TEMP "stage\$archiveBase"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          if (Test-Path 'dist') { Remove-Item -Recurse -Force 'dist' }
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'schemas'), 'dist' | Out-Null
+
+          Copy-Item "target\$env:TARGET\release\$env:BIN_NAME" (Join-Path $stage $env:BIN_NAME)
+          Copy-Item 'LICENSE', 'README.md', 'server.json' $stage
+          Copy-Item -Recurse 'schemas\v1' (Join-Path $stage 'schemas\v1')
+
+          & (Join-Path $stage $env:BIN_NAME) --version
+
+          Compress-Archive -Path $stage -DestinationPath "dist\$archiveBase.zip" -CompressionLevel Optimal
+
+      - name: Upload target archive
+        # TODO: Pin all actions to full commit SHAs before v2.0.0 public release.
+        uses: actions/upload-artifact@v4
+        with:
+          name: bak-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Checksum, attest, and draft release
+    needs: [resolve, build]
+    if: needs.resolve.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    # Elevated permissions scoped strictly to this job; no checkout or cargo build runs here.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      # TODO: Pin all actions to full commit SHAs before v2.0.0 public release.
+      - name: Download built archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bak-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify archives and generate checksums.txt
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          expected=(
+            "bak-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+            "bak-${VERSION}-aarch64-unknown-linux-gnu.tar.gz"
+            "bak-${VERSION}-x86_64-apple-darwin.tar.gz"
+            "bak-${VERSION}-aarch64-apple-darwin.tar.gz"
+            "bak-${VERSION}-x86_64-pc-windows-msvc.zip"
+            "bak-${VERSION}-aarch64-pc-windows-msvc.zip"
+          )
+          for file in "${expected[@]}"; do
+            if [[ ! -f "$file" ]]; then
+              echo "::error::missing expected release archive: $file"
+              exit 1
+            fi
+          done
+          LC_ALL=C sha256sum "${expected[@]}" > checksums.txt
+          sha256sum -c checksums.txt
+          ls -lh
+
+      # Note: actions/attest@v4 is the newer unified successor to attest-build-provenance;
+      # evaluate migrating when pinning all actions to full commit SHAs before v2.0.0 GA.
+      - name: Attest build provenance (Sigstore keyless)
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: 'dist/*'
+
+      - name: Create draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.resolve.outputs.is_prerelease }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          notes="$(mktemp)"
+          trap 'rm -f "$notes"' EXIT
+
+          cat > "$notes" <<EOF
+          ## Verification
+
+          Wave 1 binaries are unsigned (\$0 cost) and include SHA-256 checksums plus GitHub Artifact Attestations (Sigstore keyless provenance):
+
+          \`\`\`bash
+          sha256sum -c checksums.txt
+          gh attestation verify <archive> --owner danielxxomg
+          \`\`\`
+
+          - **macOS:** Prefer Homebrew or clear quarantine once if downloaded directly (\`xattr -d com.apple.quarantine ./bak\`).
+          - **Windows:** Prefer WinGet or Scoop, or run \`Unblock-File .\\bak.exe\` if downloaded directly.
+          EOF
+
+          args=(
+            release create "$TAG"
+            dist/bak-*.tar.gz
+            dist/bak-*.zip
+            dist/checksums.txt
+            --repo "$REPO"
+            --draft
+            --verify-tag
+            --title "$TAG"
+            --generate-notes
+            --notes-file "$notes"
+          )
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"

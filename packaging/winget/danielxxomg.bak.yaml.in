@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.10.0.schema.json
+# Template only: replace __VERSION__ and uppercase 64-hex __SHA256_*_UPPER__ from checksums.txt.
+# microsoft/winget-pkgs requires multi-file manifests (*.version.yaml, *.installer.yaml,
+# *.locale.en-US.yaml). Split this template or generate multi-file manifests with `wingetcreate`.
+
+PackageIdentifier: danielxxomg.bak
+PackageVersion: __VERSION__
+PackageLocale: en-US
+Publisher: danielxxomg
+PublisherUrl: https://github.com/danielxxomg
+PublisherSupportUrl: https://github.com/danielxxomg/bak-cli/issues
+PackageName: bak
+PackageUrl: https://github.com/danielxxomg/bak-cli
+License: MIT
+LicenseUrl: https://github.com/danielxxomg/bak-cli/blob/v__VERSION__/LICENSE
+ShortDescription: Local-first history, undo, and encrypted bundles for AI agent configs
+Moniker: bak
+Tags:
+  - ai
+  - backup
+  - cli
+  - config
+  - mcp
+ReleaseNotesUrl: https://github.com/danielxxomg/bak-cli/releases/tag/v__VERSION__
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: bak-__VERSION__-x86_64-pc-windows-msvc\bak.exe
+        PortableCommandAlias: bak
+    InstallerUrl: https://github.com/danielxxomg/bak-cli/releases/download/v__VERSION__/bak-__VERSION__-x86_64-pc-windows-msvc.zip
+    InstallerSha256: __SHA256_WINDOWS_X64_UPPER__
+  - Architecture: arm64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: bak-__VERSION__-aarch64-pc-windows-msvc\bak.exe
+        PortableCommandAlias: bak
+    InstallerUrl: https://github.com/danielxxomg/bak-cli/releases/download/v__VERSION__/bak-__VERSION__-aarch64-pc-windows-msvc.zip
+    InstallerSha256: __SHA256_WINDOWS_ARM64_UPPER__
+ManifestType: singleton
+ManifestVersion: 1.10.0

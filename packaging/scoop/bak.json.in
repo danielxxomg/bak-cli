@@ -1,0 +1,37 @@
+{
+  "version": "__VERSION__",
+  "description": "Local-first history, undo, and encrypted bundles for AI agent configs",
+  "homepage": "https://github.com/danielxxomg/bak-cli",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/danielxxomg/bak-cli/releases/download/v__VERSION__/bak-__VERSION__-x86_64-pc-windows-msvc.zip",
+      "hash": "__SHA256_WINDOWS_X64__",
+      "extract_dir": "bak-__VERSION__-x86_64-pc-windows-msvc"
+    },
+    "arm64": {
+      "url": "https://github.com/danielxxomg/bak-cli/releases/download/v__VERSION__/bak-__VERSION__-aarch64-pc-windows-msvc.zip",
+      "hash": "__SHA256_WINDOWS_ARM64__",
+      "extract_dir": "bak-__VERSION__-aarch64-pc-windows-msvc"
+    }
+  },
+  "bin": "bak.exe",
+  "checkver": {
+    "github": "https://github.com/danielxxomg/bak-cli"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/danielxxomg/bak-cli/releases/download/v$version/bak-$version-x86_64-pc-windows-msvc.zip",
+        "extract_dir": "bak-$version-x86_64-pc-windows-msvc"
+      },
+      "arm64": {
+        "url": "https://github.com/danielxxomg/bak-cli/releases/download/v$version/bak-$version-aarch64-pc-windows-msvc.zip",
+        "extract_dir": "bak-$version-aarch64-pc-windows-msvc"
+      }
+    },
+    "hash": {
+      "url": "$baseurl/checksums.txt"
+    }
+  }
+}
