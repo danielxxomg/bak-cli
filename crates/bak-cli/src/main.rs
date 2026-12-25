@@ -43,9 +43,16 @@ fn main() -> ExitCode {
             }
             if raw_args.iter().any(|arg| arg == "--json") {
                 let cmd = infer_json_command(&raw_args);
+                let detail = err
+                    .to_string()
+                    .lines()
+                    .next()
+                    .unwrap_or("invalid command-line arguments")
+                    .trim_start_matches("error: ")
+                    .to_owned();
                 let body = ErrorBody {
                     code: ErrorCode::ValidationError,
-                    message: "invalid command-line arguments".to_owned(),
+                    message: detail,
                     retryable: false,
                     hint: Some("run `bak --help` for usage".to_owned()),
                 };

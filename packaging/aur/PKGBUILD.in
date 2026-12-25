@@ -2,7 +2,7 @@
 # Template: replace __VERSION__ and run `updpkgsums` + `makepkg --printsrcinfo > .SRCINFO`
 # before pushing to AUR. Never commit placeholder checksums or invent hashes.
 
-pkgname=bak-bin
+pkgname=bak-cli-bin
 pkgver=__VERSION__
 pkgrel=1
 pkgdesc='Local-first history, undo, and encrypted bundles for AI agent configs'

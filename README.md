@@ -2,9 +2,23 @@
 
 Safe, cross-OS (Linux, macOS, Windows) local history, instant undo, and encrypted migration bundles for AI coding agent configurations.
 
-> **Status:** `v2.0.0-alpha.0` workspace scaffold on branch `feat/v2`. Legacy Go v1 (`v1.4.1` latest, `v1.5.0-rc3` HEAD) is archived at git tag `archive/v1.5.0-rc3`.
+> **Status:** `v2.0.0-alpha.0` Wave 1 implemented on branch `feat/v2` (local, pre-publish). Legacy Go v1 (`v1.4.1` latest, `v1.5.0-rc3` HEAD) is archived at git tag `archive/v1.5.0-rc3`.
 
 mcp-name: io.github.danielxxomg/bak
+
+## Quickstart
+
+```bash
+cargo build -p bak-cli --release --locked
+./target/release/bak status
+./target/release/bak snap --if-changed
+./target/release/bak diff
+./target/release/bak restore --dry-run
+./target/release/bak undo --dry-run
+./target/release/bak doctor
+```
+
+All commands support `--json` (`schema_version: 1`; see [schemas/v1/README.md](schemas/v1/README.md)). See [docs/RELEASE.md](docs/RELEASE.md) for the Wave 1 release and packaging checklist.
 
 ## Core jobs
 

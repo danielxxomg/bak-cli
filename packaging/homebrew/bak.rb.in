@@ -1,4 +1,4 @@
-# Template for danielxxomg/bak-cli-tap (Formula/bak.rb).
+# Formula template for reference; note danielxxomg/bak-cli-tap currently ships Casks/bak.rb.
 # Replace __VERSION__ and __SHA256_*__ placeholders from release checksums.txt.
 # Keep the existing v1.4.1 tap pinned until v2 GA is validated.
 

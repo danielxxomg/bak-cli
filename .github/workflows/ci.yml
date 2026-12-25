@@ -23,6 +23,8 @@ jobs:
     steps:
       # TODO: Pin third-party actions to full commit SHAs before v2.0.0 public release.
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:

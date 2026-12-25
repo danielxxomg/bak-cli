@@ -53,7 +53,7 @@ static PREFIX_MATCHER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
 
 static ASSIGNMENT_REGEX: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret|password)\s*["']?\s*[:=]\s*["']?([^\s"',;}\]]+)"#,
+        r#"(?i)(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|client[_-]?secret|\btoken|secret|password)\s*(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?([^\s"'\\,;}\]]+)"#,
     )
     .ok()
 });

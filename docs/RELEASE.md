@@ -86,7 +86,7 @@ mise use -g "ubi:danielxxomg/bak-cli[exe=bak,matching=x86_64-unknown-linux-gnu]"
 3. **SHA-pin all GitHub Actions (before `v2.0.0` GA):**
    - Pin every `uses:` entry in `.github/workflows/ci.yml` and `.github/workflows/release.yml` (`actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/attest-build-provenance`, `dtolnay/rust-toolchain`) to full 40-char commit SHAs with version comments.
    - Evaluate migrating `actions/attest-build-provenance@v3` to `actions/attest@v4` during SHA pinning.
-4. **AUR (`bak-bin`):**
+4. **AUR (`bak-cli-bin` — note `bak-bin` is already taken on AUR):**
    - Copy `packaging/aur/PKGBUILD.in` to the AUR repo as `PKGBUILD`, substitute `__VERSION__`, and run:
      ```bash
      updpkgsums
@@ -100,7 +100,7 @@ mise use -g "ubi:danielxxomg/bak-cli[exe=bak,matching=x86_64-unknown-linux-gnu]"
    - Split into the 3-file format required by `microsoft/winget-pkgs` (`*.version.yaml`, `*.installer.yaml`, `*.locale.en-US.yaml`), or generate with `wingetcreate`, and run `winget validate --manifest .`.
 6. **Homebrew & Scoop (plus `crates.io`):**
    - **Keep `danielxxomg/bak-cli-tap` pinned to `1.4.1` until v2 GA is validated.**
-   - Render `packaging/homebrew/bak.rb.in` into `Formula/bak.rb` in `danielxxomg/bak-cli-tap` and run `brew audit --strict`.
+   - Render `packaging/homebrew/bak.rb.in` or update **`Casks/bak.rb`** in `danielxxomg/bak-cli-tap` (which ships a Cask, not `Formula/bak.rb`).
    - Render `packaging/scoop/bak.json.in` into `bucket/bak.json` and run `scoop checkver` / JSON validation.
    - Verify `crates.io` package names and publish in DAG order (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`) if publishing crates.
 7. **Official MCP Registry (`server.json`):**
@@ -108,7 +108,7 @@ mise use -g "ubi:danielxxomg/bak-cli[exe=bak,matching=x86_64-unknown-linux-gnu]"
    - Replace placeholder version and remove draft `_meta` notes in `server.json`.
    - Run `mcp-publisher validate` against the live schema, then publish.
 8. **Companion: `omarchy-bak-plugin`:**
-   - Only after AUR `bak-bin` is live (so README uses `omarchy pkg aur add bak-bin`, zero `curl | sh`, zero unpinned git install).
+   - Only after AUR `bak-cli-bin` is live (so README uses `omarchy pkg aur add bak-cli-bin`, zero `curl | sh`, zero unpinned git install).
    - Pure QML + `manifest.json` + `LICENSE` + `README.md` (with `"No sudo or pkexec is required."` and uninstall steps) + root `preview.gif`.
    - Zero bundled binaries, zero symlinks, and **never** commit `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`, or `.agents/`.
 9. **Companion: `bak-vscode`:**

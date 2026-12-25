@@ -425,12 +425,19 @@ impl FlatCasStore {
         }
 
         let mut ids = self.list_manifest_ids(fs)?;
-        ids.sort_by(|a, b| b.cmp(a));
+        let history_order = self.read_history_order(fs);
+        ids.sort_by(|a, b| cmp_snapshot_ids_newest_first(a, b, &history_order));
 
-        let filtered: Vec<SnapshotId> = ids
-            .into_iter()
-            .filter(|id| cursor_id.as_ref().is_none_or(|c| id < c))
-            .collect();
+        let filtered: Vec<SnapshotId> = match cursor_id.as_ref() {
+            Some(c) => match ids.iter().position(|id| id == c) {
+                Some(pos) => ids.into_iter().skip(pos + 1).collect(),
+                None => ids
+                    .into_iter()
+                    .filter(|id| cmp_snapshot_ids_newest_first(id, c, &history_order).is_gt())
+                    .collect(),
+            },
+            None => ids,
+        };
 
         let has_more = filtered.len() > limit;
         let page_ids = filtered.into_iter().take(limit);
@@ -476,7 +483,10 @@ impl FlatCasStore {
             });
         }
 
-        manifests.sort_by(|a, b| b.snapshot_id.cmp(&a.snapshot_id));
+        let history_order = self.read_history_order(fs);
+        manifests.sort_by(|a, b| {
+            cmp_snapshot_ids_newest_first(&a.snapshot_id, &b.snapshot_id, &history_order)
+        });
         let retain_len = keep_last.min(manifests.len());
         let (retained, pruned) = manifests.split_at(retain_len);
 
@@ -729,6 +739,25 @@ impl FlatCasStore {
         Ok(())
     }
 
+    fn read_history_order<F: SafeFs>(&self, fs: &F) -> std::collections::HashMap<String, usize> {
+        let mut order = std::collections::HashMap::new();
+        let Ok(history_rel) = rel_path(HISTORY_REL_PATH) else {
+            return order;
+        };
+        let Ok(bytes) = fs.read_file(&self.root, &history_rel) else {
+            return order;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            return order;
+        };
+        for (idx, line) in text.lines().enumerate() {
+            if let Ok(item) = serde_json::from_str::<HistoryIdOnly<'_>>(line) {
+                order.insert(item.snapshot_id.to_owned(), idx);
+            }
+        }
+        order
+    }
+
     fn rewrite_history_index<F: SafeFs>(
         &self,
         fs: &F,
@@ -878,6 +907,22 @@ fn entry_to_wire(entry: &StoredManifestEntry) -> EntryWire<'_> {
         mode: entry.mode,
         digest: entry.digest.map(|d| d.to_hex()),
     }
+}
+
+fn cmp_snapshot_ids_newest_first(
+    a: &SnapshotId,
+    b: &SnapshotId,
+    history_order: &std::collections::HashMap<String, usize>,
+) -> std::cmp::Ordering {
+    // Format is `snap_YYYYMMDDTHHMMSSZ_<hash8>`; compare UTC second first,
+    // then `history.jsonl` append position so same-second snapshots stay ordered.
+    let a_str = a.as_str();
+    let b_str = b.as_str();
+    let a_ts = a_str.get(..21).unwrap_or(a_str);
+    let b_ts = b_str.get(..21).unwrap_or(b_str);
+    b_ts.cmp(a_ts)
+        .then_with(|| history_order.get(b_str).cmp(&history_order.get(a_str)))
+        .then_with(|| b.cmp(a))
 }
 
 fn serialize_history_line(manifest: &StoredManifest) -> Result<String, CasError> {
