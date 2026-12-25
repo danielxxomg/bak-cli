@@ -300,7 +300,7 @@ mod imp {
         {
             rustix::fs::fcntl_fullfsync(file)
                 .map_err(|err| map_errno("fullfsync temp file", err))?;
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -319,9 +319,12 @@ mod imp {
     }
 
     fn stat_mode(st: &Stat) -> u32 {
-        #[expect(
-            clippy::useless_conversion,
-            reason = "st_mode is u16 on macOS/BSD and u32 on Linux"
+        #[cfg_attr(
+            target_os = "linux",
+            expect(
+                clippy::useless_conversion,
+                reason = "st_mode is u16 on macOS/BSD and u32 on Linux"
+            )
         )]
         let raw_mode: u32 = u32::from(st.st_mode);
         raw_mode & 0o7777
@@ -726,7 +729,7 @@ mod imp {
                 DACL_SECURITY_INFORMATION,
                 std::ptr::null_mut(),
                 0,
-                &mut needed,
+                &raw mut needed,
             );
         }
         if needed == 0 {
@@ -749,7 +752,7 @@ mod imp {
                 DACL_SECURITY_INFORMATION,
                 sd,
                 needed,
-                &mut out_len,
+                &raw mut out_len,
             );
             if fetched == 0 {
                 (0, 0, std::ptr::null_mut())
@@ -757,7 +760,12 @@ mod imp {
                 let mut present = 0;
                 let mut defaulted = 0;
                 let mut dacl = std::ptr::null_mut();
-                let parsed = GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted);
+                let parsed = GetSecurityDescriptorDacl(
+                    sd,
+                    &raw mut present,
+                    &raw mut dacl,
+                    &raw mut defaulted,
+                );
                 (parsed, present, dacl)
             }
         };
@@ -835,7 +843,6 @@ mod imp {
                     }
                     Err(FsError::NotFound) => tmp_path
                         .persist(&target)
-                        .map(|_| ())
                         .map_err(|err| map_io_error("persist temp file", &err.error)),
                     Err(err) => Err(err),
                 }
@@ -1027,10 +1034,4 @@ mod imp {
             Err(FsError::Unsupported)
         }
     }
-
-    #[expect(
-        dead_code,
-        reason = "kept for parity if future tests inspect clock type"
-    )]
-    fn _assert_system_time_send(_t: SystemTime) {}
 }
