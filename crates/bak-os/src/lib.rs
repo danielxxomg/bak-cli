@@ -1,7 +1,16 @@
 //! Cross-OS adapters for `bak` v2: hardened filesystem operations, private ACLs,
 //! `std::fs::File` locking, native OS schedulers, and isolated `TestEnv`.
 
+pub mod fs;
+pub mod paths;
+pub mod scheduler;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_util;
+
 pub use bak_core::VERSION;
+pub use fs::OsFs;
+pub use paths::{AuthoredEntry, EnvPaths, walk_authored};
+pub use scheduler::{LaunchdScheduler, NativeScheduler, SystemdUserScheduler, TaskScheduler};
 
 #[cfg(test)]
 mod tests {
