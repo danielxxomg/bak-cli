@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use bak_core::agents::{OsPlatform, find_harness};
+#[cfg(unix)]
 use bak_core::error::FsError;
+#[cfg(unix)]
 use bak_core::types::{CanonicalRelPath, EntryKind};
 use bak_os::paths::{EnvPaths, walk_authored};
 use tempfile::TempDir;
