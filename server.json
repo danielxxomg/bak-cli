@@ -7,13 +7,13 @@
     "url": "https://github.com/danielxxomg/bak-cli",
     "source": "github"
   },
-  "version": "2.0.0-alpha.1",
+  "version": "2.0.0-alpha.2",
   "packages": [
     {
       "registryType": "cargo",
       "registryBaseUrl": "https://crates.io",
       "identifier": "bak-cli",
-      "version": "2.0.0-alpha.1",
+      "version": "2.0.0-alpha.2",
       "transport": {
         "type": "stdio"
       },
@@ -30,7 +30,7 @@
     "io.modelcontextprotocol.registry/publisher-provided": {
       "status": "draft",
       "publisherPlaceholder": "io.github.danielxxomg/bak",
-      "versionPlaceholder": "2.0.0-alpha.1",
+      "versionPlaceholder": "2.0.0-alpha.2",
       "publishNotes": "Draft manifest only. Before publishing via mcp-publisher: confirm crates.io package name availability, replace 2.0.0-alpha.0 with the released version, include visible 'mcp-name: io.github.danielxxomg/bak' text in the crate README (crates.io strips HTML comments), and run `mcp-publisher validate` against the live schema.",
       "transportSecurity": {
         "networkAccess": false,

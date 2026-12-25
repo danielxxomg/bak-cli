@@ -213,7 +213,7 @@ mod imp {
         let child_fd = match open_res {
             Ok(fd) => fd,
             Err(Errno::NOENT) if create_missing => {
-                match mkdirat(dir_fd, segment, Mode::from_raw_mode(dir_mode & 0o777)) {
+                match mkdirat(dir_fd, segment, mode_from_u32(dir_mode)) {
                     Ok(()) | Err(Errno::EXIST) => {}
                     Err(err) => return Err(map_errno("create directory", err)),
                 }
@@ -224,7 +224,7 @@ mod imp {
                         map_errno("open created directory", err)
                     }
                 })?;
-                fchmod(&created, Mode::from_raw_mode(dir_mode & 0o777))
+                fchmod(&created, mode_from_u32(dir_mode))
                     .map_err(|err| map_errno("chmod created directory", err))?;
                 return Ok(created);
             }
@@ -235,7 +235,7 @@ mod imp {
         };
 
         if enforce_mode {
-            fchmod(&child_fd, Mode::from_raw_mode(dir_mode & 0o777))
+            fchmod(&child_fd, mode_from_u32(dir_mode))
                 .map_err(|err| map_errno("chmod directory", err))?;
         }
         Ok(child_fd)
@@ -270,7 +270,7 @@ mod imp {
         let mut dir_fd = open_root_fd(root)?;
         let Some(rel_path) = rel else {
             if enforce_leaf_mode {
-                fchmod(&dir_fd, Mode::from_raw_mode(PRIVATE_DIR_MODE))
+                fchmod(&dir_fd, mode_from_u32(PRIVATE_DIR_MODE))
                     .map_err(|err| map_errno("chmod root directory", err))?;
             }
             return Ok(dir_fd);
@@ -308,13 +308,14 @@ mod imp {
         }
     }
 
+    fn mode_from_u32(mode: u32) -> Mode {
+        // Permission bits masked to 0o777 always fit in RawMode (u16 on macOS/BSD, u32 on Linux).
+        let raw = rustix::fs::RawMode::try_from(mode & 0o777).unwrap_or(0o600);
+        Mode::from_raw_mode(raw)
+    }
+
     fn file_type_from_stat(st: &Stat) -> FileType {
-        #[expect(
-            clippy::useless_conversion,
-            reason = "st_mode is u16 on macOS/BSD and u32 on Linux"
-        )]
-        let raw_mode: u32 = u32::from(st.st_mode);
-        FileType::from_raw_mode(raw_mode)
+        FileType::from_raw_mode(st.st_mode)
     }
 
     fn stat_mode(st: &Stat) -> u32 {
@@ -367,7 +368,7 @@ mod imp {
                 parent_fd,
                 candidate.as_str(),
                 flags,
-                Mode::from_raw_mode(PRIVATE_FILE_MODE),
+                mode_from_u32(PRIVATE_FILE_MODE),
             ) {
                 Ok(fd) => return Ok((fd, candidate)),
                 Err(Errno::EXIST) => {}
@@ -418,7 +419,7 @@ mod imp {
             };
 
             // Enforce private 0600 mode before writing any bytes, regardless of umask.
-            fchmod(&tmp_fd, Mode::from_raw_mode(PRIVATE_FILE_MODE))
+            fchmod(&tmp_fd, mode_from_u32(PRIVATE_FILE_MODE))
                 .map_err(|err| map_errno("chmod temp file private", err))?;
 
             let mut tmp_file = File::from(tmp_fd);
@@ -428,7 +429,7 @@ mod imp {
 
             let target_mode = mode & 0o777;
             if target_mode != PRIVATE_FILE_MODE {
-                fchmod(&tmp_file, Mode::from_raw_mode(target_mode))
+                fchmod(&tmp_file, mode_from_u32(target_mode))
                     .map_err(|err| map_errno("chmod temp file target mode", err))?;
             }
 
@@ -545,13 +546,8 @@ mod imp {
         ) -> Result<LockGuard, FsError> {
             let (parent_fd, leaf) = open_parent_dir(root, rel, true)?;
             let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let file_fd = openat(
-                &parent_fd,
-                leaf,
-                flags,
-                Mode::from_raw_mode(PRIVATE_FILE_MODE),
-            )
-            .map_err(|err| map_errno("open lock file", err))?;
+            let file_fd = openat(&parent_fd, leaf, flags, mode_from_u32(PRIVATE_FILE_MODE))
+                .map_err(|err| map_errno("open lock file", err))?;
             let file = File::from(file_fd);
             match file.try_lock() {
                 Ok(()) => Ok(LockGuard::new(move || {
@@ -581,7 +577,7 @@ mod imp {
     use std::fs::{File, OpenOptions, TryLockError};
     use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

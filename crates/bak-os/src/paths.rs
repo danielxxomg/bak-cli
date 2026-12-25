@@ -67,34 +67,22 @@ impl EnvPaths {
 
     /// Resolves [`EnvPaths`] from the live process environment using `etcetera`.
     ///
-    /// Linux uses XDG via [`etcetera::choose_base_strategy`]; macOS and Windows
-    /// use [`etcetera::choose_native_strategy`].
+    /// Uses [`etcetera::choose_base_strategy`] across Linux, macOS, and Windows.
     ///
     /// # Errors
     ///
     /// Returns [`FsError`] if the OS home directory cannot be determined.
     pub fn from_process() -> Result<Self, FsError> {
         #[cfg(target_os = "macos")]
-        let (platform, strategy) = (
-            OsPlatform::MacOs,
-            etcetera::choose_native_strategy().map_err(|_| FsError::Io {
-                context: "resolve env paths: home directory unavailable".to_owned(),
-            })?,
-        );
+        let platform = OsPlatform::MacOs;
         #[cfg(target_os = "windows")]
-        let (platform, strategy) = (
-            OsPlatform::Windows,
-            etcetera::choose_native_strategy().map_err(|_| FsError::Io {
-                context: "resolve env paths: home directory unavailable".to_owned(),
-            })?,
-        );
+        let platform = OsPlatform::Windows;
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let (platform, strategy) = (
-            OsPlatform::Linux,
-            etcetera::choose_base_strategy().map_err(|_| FsError::Io {
-                context: "resolve env paths: home directory unavailable".to_owned(),
-            })?,
-        );
+        let platform = OsPlatform::Linux;
+
+        let strategy = etcetera::choose_base_strategy().map_err(|_| FsError::Io {
+            context: "resolve env paths: home directory unavailable".to_owned(),
+        })?;
 
         Ok(Self::from_roots(
             platform,
