@@ -1132,7 +1132,7 @@ mod imp {
             return Ok(WindowsAclStatus::UnprotectedOrBroad);
         }
 
-        let user_psid = user_sid.as_psid();
+        let owner_ptr = user_sid.as_psid();
         let mut has_effective_user_ace = false;
 
         for idx in 0..size_info.AceCount {
@@ -1142,8 +1142,8 @@ mod imp {
             if got_ace == 0 || ace_ptr.is_null() {
                 return Err(FsError::PermissionDenied);
             }
-            // SAFETY: `ace_ptr` came from GetAce on a valid ACL and `user_psid` is valid.
-            match unsafe { check_ace_matches_user(ace_ptr, user_psid)? } {
+            // SAFETY: `ace_ptr` came from GetAce on a valid ACL and `owner_ptr` is valid.
+            match unsafe { check_ace_matches_user(ace_ptr, owner_ptr)? } {
                 AceVerdict::EffectiveUserAllow => has_effective_user_ace = true,
                 AceVerdict::InheritOnlyUserAllow => {}
                 AceVerdict::BroadOrUnexpected => return Ok(WindowsAclStatus::UnprotectedOrBroad),
@@ -1430,30 +1430,27 @@ mod imp {
             root: &VerifiedRoot,
             rel: Option<&CanonicalRelPath>,
         ) -> Result<(), FsError> {
-            let dir_path = match rel {
-                Some(path) => {
-                    let target = resolve_checked_path(root, path, true)?;
-                    match std::fs::symlink_metadata(&target) {
-                        Ok(meta) if is_reparse_point(&meta) => return Err(FsError::SymlinkRefused),
-                        Ok(meta) if !meta.is_dir() => {
-                            return Err(FsError::Io {
-                                context: "ensure private dir: entry is not a directory".to_owned(),
-                            });
-                        }
-                        Ok(_) => {}
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                            std::fs::create_dir(&target)
-                                .map_err(|c_err| map_io_error("create private dir", &c_err))?;
-                        }
-                        Err(err) => return Err(map_io_error("stat private dir", &err)),
+            let dir_path = if let Some(path) = rel {
+                let target = resolve_checked_path(root, path, true)?;
+                match std::fs::symlink_metadata(&target) {
+                    Ok(meta) if is_reparse_point(&meta) => return Err(FsError::SymlinkRefused),
+                    Ok(meta) if !meta.is_dir() => {
+                        return Err(FsError::Io {
+                            context: "ensure private dir: entry is not a directory".to_owned(),
+                        });
                     }
-                    target
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::create_dir(&target)
+                            .map_err(|c_err| map_io_error("create private dir", &c_err))?;
+                    }
+                    Err(err) => return Err(map_io_error("stat private dir", &err)),
                 }
-                None => {
-                    let root_path = PathBuf::from(root.as_str());
-                    check_dir_not_reparse(&root_path, "ensure private dir")?;
-                    root_path
-                }
+                target
+            } else {
+                let root_path = PathBuf::from(root.as_str());
+                check_dir_not_reparse(&root_path, "ensure private dir")?;
+                root_path
             };
             let mut user_sid = current_process_user_sid()?;
             harden_private_dir_dacl(&dir_path, &mut user_sid)?;
