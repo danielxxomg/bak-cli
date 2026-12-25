@@ -20,6 +20,19 @@ bak-cas = { path = "../bak-cas" }
 bak-core = { path = "../bak-core" }
 bak-mcp = { path = "../bak-mcp", optional = true }
 bak-os = { path = "../bak-os" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+assert_cmd.workspace = true
+bak-os = { path = "../bak-os", features = ["test-util"] }
+insta.workspace = true
+predicates.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
