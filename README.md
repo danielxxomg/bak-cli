@@ -1,16 +1,16 @@
-# bak (v2 rewrite in progress)
+# bak
 
 Safe, cross-OS (Linux, macOS, Windows) local history, instant undo, and encrypted migration bundles for AI coding agent configurations.
 
-> **Status:** `v2.0.0-alpha.3` published pre-release (`crates.io` and Official MCP Registry live; `v1.4.1` remains GitHub Latest until `v2.0.0` GA). Legacy Go v1 (`v1.4.1` latest, `v1.5.0-rc3` HEAD) is archived at git tag `archive/v1.5.0-rc3`.
+> **Status:** `v2.0.0` stable GA (GitHub Latest). Legacy Go v1 (`v1.4.1`, `v1.5.0-rc3`) is archived at git tag `archive/v1.5.0-rc3`.
 
 mcp-name: io.github.danielxxomg/bak
 
 ## Quickstart
 
 ```bash
-# Install the published pre-release from crates.io
-cargo install bak-cli --version 2.0.0-alpha.3 --locked
+# Install from crates.io
+cargo install bak-cli --locked
 
 # Or build from source
 cargo build -p bak-cli --release --locked

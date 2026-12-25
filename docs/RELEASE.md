@@ -8,12 +8,12 @@ We intentionally use a 3-job workflow (`resolve` -> `build` -> `publish`) rather
 
 | Channel | Status | Notes |
 | --- | --- | --- |
-| GitHub Releases | `v2.0.0-alpha.3` pre-release live | `v1.4.1` remains Latest until `v2.0.0` GA |
-| `crates.io` | Live @ `2.0.0-alpha.3` | All 5 crates published (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`) |
-| Official MCP Registry | Active @ `2.0.0-alpha.3` | `io.github.danielxxomg/bak` (prerelease) |
+| GitHub Releases | `v2.0.0` GA (Latest) | Legacy Go v1 preserved at `archive/v1.5.0-rc3` |
+| `crates.io` | `2.0.0-alpha.3` live; `2.0.0` ready | All 5 crates (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`) |
+| Official MCP Registry | `2.0.0-alpha.3` live; `server.json` at `2.0.0` | `io.github.danielxxomg/bak` (active GA metadata) |
 | AUR (`bak-cli-bin`) | Blocked | Arch Linux AUR registrations closed indefinitely in 2026; template kept ready |
-| Homebrew (`danielxxomg/bak-cli-tap`) | Held @ `1.4.1` | Held until `v2.0.0` GA |
-| WinGet (`danielxxomg.bak`) / Scoop | Held until GA | Templates ready under `packaging/` |
+| Homebrew (`danielxxomg/bak-cli-tap`) | Ready for `v2.0.0` GA | Currently pinned @ `1.4.1` until tap Cask bump |
+| WinGet (`danielxxomg.bak`) / Scoop | Ready for `v2.0.0` GA | Templates ready under `packaging/` |
 
 ## Archive Layout & Verification
 
@@ -48,7 +48,7 @@ Both tools consume our predictable GitHub Release archive names and `checksums.t
 
 ```yaml
 packages:
-  - name: danielxxomg/bak-cli@v2.0.0-alpha.3
+  - name: danielxxomg/bak-cli@v2.0.0
 ```
 
 Registry entry fields (when contributing to `aquaproj/aqua-registry`):
@@ -81,18 +81,18 @@ packages:
 ### `mise`
 
 ```bash
-mise use -g "ubi:danielxxomg/bak-cli[exe=bak,matching=x86_64-unknown-linux-gnu]"@v2.0.0-alpha.3
+mise use -g "ubi:danielxxomg/bak-cli[exe=bak,matching=x86_64-unknown-linux-gnu]"@v2.0.0
 ```
 
 ## Wave 1 Release Checklist
 
-1. **Contract freeze (`v2.0.0-alpha.3`):**
-   - Confirm 3-OS CI (`.github/workflows/ci.yml`) is green including `--no-default-features` and `bak-core` dependency firewall.
+1. **Release verification (`v2.0.0`):**
+   - Confirm 4-job CI (`.github/workflows/ci.yml`: Linux, macOS, Windows, and Go `age v1.4.0` `pq-interop`) is green including `--no-default-features` and `bak-core` dependency firewall.
    - Complete a live restore drill on **copied** config fixtures (never touch real user `$HOME` or `~/.config/bak/` in tests).
    - Freeze `schemas/v1/*.schema.json` and golden fixtures in `schemas/v1/fixtures/`.
 2. **Tag and draft release:**
    - Bump `[workspace.package].version` in `Cargo.toml`, path dependency versions in `crates/*/Cargo.toml`, and `version` / `packages[0].version` in `server.json`.
-   - Push tag `vX.Y.Z[-alpha.N]`; `.github/workflows/release.yml` validates the tag matches `Cargo.toml`, builds all 6 native targets, generates `checksums.txt`, attaches Sigstore provenance via `actions/attest`, and creates a **draft** release (auto-marking `-alpha`/`-beta`/`-rc` as `prerelease` so GitHub Latest stays on `v1.4.1` until GA).
+   - Push tag `vX.Y.Z[-alpha.N]`; `.github/workflows/release.yml` validates the tag matches `Cargo.toml`, builds all 6 native targets, generates `checksums.txt`, attaches Sigstore provenance via `actions/attest`, and creates a **draft** release (auto-marking `-alpha`/`-beta`/`-rc` as `prerelease`; GA tags publish as GitHub Latest).
    - Verify all 6 archives, `checksums.txt`, and `gh attestation verify` before publishing the draft.
 3. **GitHub Actions pinning & Dependabot:**
    - All `uses:` entries in `.github/workflows/ci.yml` and `.github/workflows/release.yml` (`actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `actions/attest`, `dtolnay/rust-toolchain`) are pinned to full 40-char commit SHAs with version comments.
@@ -100,7 +100,7 @@ mise use -g "ubi:danielxxomg/bak-cli[exe=bak,matching=x86_64-unknown-linux-gnu]"
    - `.github/dependabot.yml` tracks `cargo` and `github-actions` updates; refresh SHAs and verify `action.yml` inputs when bumping majors.
 4. **AUR (`bak-cli-bin` — `bak` and `bak-bin` are already taken on AUR):**
    - **Currently blocked:** Arch Linux AUR registrations are closed indefinitely in 2026. Keep the template ready for when submissions open.
-   - Copy `packaging/aur/PKGBUILD.in` to the AUR repo as `PKGBUILD` (installs `bak`, `LICENSE`, `README.md`, `server.json`, and `schemas/v1/`), substitute `__PKGVER__` (no hyphens, e.g. `2.0.0alpha3`) and `__TAG__` (exact release tag version, e.g. `2.0.0-alpha.3`), and run:
+   - Copy `packaging/aur/PKGBUILD.in` to the AUR repo as `PKGBUILD` (installs `bak`, `LICENSE`, `README.md`, `server.json`, and `schemas/v1/`), substitute `__PKGVER__` (no hyphens, e.g. `2.0.0`, or `2.0.0alpha3` for pre-releases) and `__TAG__` (exact release tag version, e.g. `2.0.0`), and run:
      ```bash
      updpkgsums
      makepkg --printsrcinfo > .SRCINFO
@@ -112,12 +112,11 @@ mise use -g "ubi:danielxxomg/bak-cli[exe=bak,matching=x86_64-unknown-linux-gnu]"
    - Render the 3-file template under `packaging/winget/` (`danielxxomg.bak.yaml.in`, `danielxxomg.bak.installer.yaml.in`, `danielxxomg.bak.locale.en-US.yaml.in`) into `danielxxomg.bak.yaml`, `danielxxomg.bak.installer.yaml`, and `danielxxomg.bak.locale.en-US.yaml` with `__VERSION__` and **uppercase** 64-hex SHA-256 digests from `checksums.txt` (or generate with `wingetcreate`).
    - Run `winget validate --manifest .` before opening a PR to `microsoft/winget-pkgs`.
 6. **Homebrew & Scoop (plus `crates.io`):**
-   - **Keep `v1.4.1` as GitHub Latest and keep `danielxxomg/bak-cli-tap` pinned to `1.4.1` until v2 GA is validated.**
-   - Render `packaging/homebrew/bak.rb.in` or update **`Casks/bak.rb`** in `danielxxomg/bak-cli-tap` (which ships a Cask, not `Formula/bak.rb`).
+   - Update `danielxxomg/bak-cli-tap` **`Casks/bak.rb`** (it ships a Cask, not `Formula/bak.rb`) using the `v2.0.0` darwin/linux SHA-256 digests after GA validation.
    - Render `packaging/scoop/bak.json.in` into `bucket/bak.json` and run `scoop checkver` / JSON validation.
    - Verify `crates.io` package names and publish in DAG order (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`) if publishing crates. All workspace crates declare `readme = "../../README.md"`, `keywords`, `categories`, and explicit path-dep `version` values.
 7. **Official MCP Registry (`server.json`):**
-   - `io.github.danielxxomg/bak` is active at `2.0.0-alpha.3` (prerelease).
+   - `server.json` is set to `2.0.0` (`status: "active"`, no `releaseChannel: "prerelease"`). Publish to `io.github.danielxxomg/bak` after `crates.io` `2.0.0` is live.
    - For future releases, confirm `crates/bak-cli/Cargo.toml` keeps `readme = "../../README.md"` and `README.md` contains visible `mcp-name: io.github.danielxxomg/bak` text (not an HTML comment; crates.io strips HTML comments).
    - Update `version` and `packages[0].version` in `server.json`, run `mcp-publisher validate` against the live schema, then publish.
 8. **Companion: `omarchy-bak-plugin`:**

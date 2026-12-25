@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-25
+
+First stable GA release of the `bak` v2 clean-slate Rust rewrite, promoted to GitHub Latest (legacy Go v1 is preserved at git tag `archive/v1.5.0-rc3`).
+
+### Added
+
+- **Windows protected user-SID-only DACLs (`965726d`, `8c3ae6d`, `1bacd0e`):** `bak-os` enforces and verifies `SE_DACL_PROTECTED`, non-empty, non-inherited `ACCESS_ALLOWED_ACE` entries restricted to the current process user SID on private store directories (via `OpenProcessToken`/`GetTokenInformation` and `SetNamedSecurityInfoW`/`GetNamedSecurityInfoW`, with `windows-sys` ACL features scoped in `b1cd813`). `bak status` and `bak doctor` report the verified ACL status.
+- **Go `age` v1.4.0 post-quantum interop suite (`e98dea7`, `863ddb7`):** added a pinned `pq-interop` CI job and bidirectional integration tests in `crates/bak-cas/tests/pq_interop.rs` verifying hybrid `mlkem768x25519` bundle interoperability between `bak` (`age 0.13.0`) and Go `age v1.4.0`.
+- **Wired `SymlinkPolicy` (`480b3c2`):** `bak-cli` now applies all configured `SymlinkPolicy` modes (`platform-default`, `preserve-relative`, `copy-content`, `skip`) across collection, diff/restore, and import workflows while keeping non-dereferencing symlink safety invariants intact.
+
+### Changed
+
+- **Clean Architecture 10/10 decoupling (`480b3c2`):** decoupled MCP adapter use cases from CLI internals in `crates/bak-cli/src/mcp_adapter.rs` and `crates/bak-cli/src/ops.rs`, keeping the strict 5-crate DAG and 3 trait seams (`SafeFs`, `Scheduler`, `BundleCipher`).
+- **Explicit bundle cipher finalization (`863ddb7`):** updated `AgeCipher` and bundle export in `crates/bak-cas/src/bundle.rs` to use `encrypt_writer_checked` and explicitly call finalization so sink/footer errors are surfaced rather than swallowed on drop.
+- **GA release metadata:** bumped workspace and internal crate path dependencies to `2.0.0`, updated `server.json` to `2.0.0` (active GA, removing `releaseChannel: "prerelease"`), and aligned `README.md` and `docs/RELEASE.md`.
+
+### v2.0.0 Stability Summary
+
+- **Architecture & safety:** 5-crate zero-C/C++ Rust workspace (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`), `unsafe_code = "forbid"` outside audited Win32 shims in `bak-os`, credential policy OFF by default across snapshots/undo/export, double-lock `age` encryption for credential exports, two-phase `confirm_token` + `pre-restore` safety snapshots, read-only `bak/v2/config.toml`, and bounded 6-tool redacted stdio MCP server (`bak mcp`, single-thread `tokio` isolated to MCP).
+- **Verified pre-GA smoke metrics (`1bacd0e`, isolated real release binary):** `6.3 MiB` (`6605032` B) binary; `bak hook pre-edit --agent claude` ran in `0.75–0.96 ms` on unwatched misses, `1.78 ms` on cold snapshot, and `1.30–1.59 ms` on warm debounced hits (all well under the `20 ms` gate); `12/12` live `wire/v1` parser compatibility verified across `omarchy-bak-plugin` and `bak-vscode`.
+
 ## [2.0.0-alpha.3] — 2026-12-25
 
 Wave 1 pre-release on the `bak` v2 Rust line (`v1.4.1` remains GitHub Latest until v2 GA). `v2.0.0-alpha.2` remained an unpublished draft while Windows CI failures were resolved.

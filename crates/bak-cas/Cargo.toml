@@ -11,7 +11,7 @@ categories = ["cryptography", "filesystem", "development-tools"]
 description = "Flat content-addressed store, manifests, diffs, secret scanner, and age bundles for bak."
 
 [dependencies]
-bak-core = { version = "2.0.0-alpha.3", path = "../bak-core" }
+bak-core = { version = "2.0.0", path = "../bak-core" }
 sha2.workspace = true
 flate2.workspace = true
 serde.workspace = true
