@@ -41,7 +41,11 @@ impl IsolatedEnv {
         let xdg_state = root.join("xdg-state");
         let store_dir = xdg_data.join("bak/v2/store");
         let config_file = xdg_config.join("bak/v2/config.toml");
-        let opencode_dir = xdg_config.join("opencode");
+        let opencode_dir = if cfg!(windows) {
+            home.join(".config").join("opencode")
+        } else {
+            xdg_config.join("opencode")
+        };
         let claude_dir = home.join(".claude");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&xdg_config).unwrap();
@@ -64,9 +68,12 @@ impl IsolatedEnv {
         let mut cmd = Command::cargo_bin("bak").unwrap();
         cmd.env_clear()
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("XDG_CONFIG_HOME", &self.xdg_config)
             .env("XDG_DATA_HOME", &self.xdg_data)
             .env("XDG_STATE_HOME", &self.xdg_state)
+            .env("APPDATA", &self.xdg_config)
+            .env("LOCALAPPDATA", &self.xdg_data)
             .env("BAK_CONFIG_FILE", &self.config_file)
             .env("BAK_STORE_DIR", &self.store_dir)
             .env("PATH", "/usr/bin:/bin");
@@ -578,10 +585,13 @@ fn hook_pre_edit_fast_path_and_claude_json_debounce() {
     // Real ~/.claude.json triggers checkpoint
     let claude_json = env.home.join(".claude.json");
     fs::write(&claude_json, "{\"numStartups\":1}\n").unwrap();
-    let payload = format!(
-        r#"{{"tool_name":"Write","tool_input":{{"file_path":"{}"}}}}"#,
-        claude_json.to_string_lossy()
-    );
+    let payload = serde_json::json!({
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": claude_json.to_string_lossy(),
+        },
+    })
+    .to_string();
     let hit1 = env
         .cmd()
         .args(["hook", "pre-edit", "--agent", "claude"])
