@@ -9,6 +9,7 @@
 //!    [`bak_core::CaseFoldKey`])
 //! 4. Exact raw payloads of each regular entry in header order (verified via SHA-256)
 
+use std::any::Any;
 use std::collections::HashSet;
 use std::fmt;
 use std::io::{self, Cursor, Read, Write};
@@ -22,6 +23,7 @@ use bak_core::{
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::cipher::AgeCipher;
 use crate::error::CasError;
 use crate::ops::sha256_bytes;
 use crate::store::{FlatCasStore, StoredEntryKind};
@@ -117,7 +119,7 @@ pub struct ImportedBundle {
     clippy::too_many_arguments,
     reason = "explicit port and policy inputs keep storage, cipher, and bounds decoupled"
 )]
-pub fn export_encrypted_bundle<S, F: SafeFs, C: BundleCipher>(
+pub fn export_encrypted_bundle<S, F: SafeFs, C: BundleCipher + 'static>(
     store: &FlatCasStore,
     fs: &F,
     out_root: &VerifiedRoot,
@@ -282,7 +284,7 @@ fn prepare_export_header(
     clippy::too_many_arguments,
     reason = "internal helper forwards explicit store, cipher, and framed header slices"
 )]
-fn stream_encrypted_bundle<F: SafeFs, C: BundleCipher>(
+fn stream_encrypted_bundle<F: SafeFs, C: BundleCipher + 'static>(
     store: &FlatCasStore,
     fs: &F,
     ordered_entries: &[bak_core::ExportEntry],
@@ -311,7 +313,7 @@ fn stream_encrypted_bundle<F: SafeFs, C: BundleCipher>(
     clippy::too_many_arguments,
     reason = "internal helper threads explicit store, cipher, framed header slices, and bounded sink"
 )]
-fn stream_encrypted_bundle_to_sink<F: SafeFs, C: BundleCipher, W: Write>(
+fn stream_encrypted_bundle_to_sink<F: SafeFs, C: BundleCipher + 'static, W: Write>(
     store: &FlatCasStore,
     fs: &F,
     ordered_entries: &[bak_core::ExportEntry],
@@ -324,46 +326,93 @@ fn stream_encrypted_bundle_to_sink<F: SafeFs, C: BundleCipher, W: Write>(
 ) -> Result<(W, u64), CasError> {
     let mut written_payload_bytes = 0u64;
 
-    let stream_result: Result<(), CasError> = {
-        let mut enc = cipher.encrypt_writer(&mut sink, spec)?;
-        let res = (|| {
-            write_enc(&mut enc, BUNDLE_MAGIC)?;
-            write_enc(&mut enc, &header_len_u32.to_le_bytes())?;
-            write_enc(&mut enc, header_json)?;
+    let stream_result: Result<(), CasError> =
+        if let Some(age_cipher) = (cipher as &dyn Any).downcast_ref::<AgeCipher>() {
+            let mut enc = age_cipher.encrypt_writer_checked(&mut sink, spec)?;
+            let res = write_bundle_frame(
+                store,
+                fs,
+                ordered_entries,
+                header_json,
+                header_len_u32,
+                max_bundle_bytes,
+                &mut enc,
+                &mut written_payload_bytes,
+            );
+            let finish_res = enc.finish().map_err(CasError::Cipher);
+            res.and(finish_res)
+        } else {
+            let mut enc = cipher.encrypt_writer(&mut sink, spec)?;
+            let res = write_bundle_frame(
+                store,
+                fs,
+                ordered_entries,
+                header_json,
+                header_len_u32,
+                max_bundle_bytes,
+                enc.as_mut(),
+                &mut written_payload_bytes,
+            );
+            drop(enc);
+            res
+        };
 
-            for entry in ordered_entries {
-                if entry.meta.kind != EntryKind::Regular {
-                    continue;
-                }
-                let digest = entry.meta.digest.ok_or(CasError::MissingBlobDigest)?;
-                let raw = Zeroizing::new(store.get_blob_verified(fs, &digest)?);
-                let actual_len = raw.len() as u64;
-                if actual_len != entry.meta.size {
-                    return Err(CasError::BundleIntegrityMismatch {
-                        context: "blob byte length does not match manifest metadata".to_owned(),
-                    });
-                }
-                written_payload_bytes = written_payload_bytes
-                    .checked_add(actual_len)
-                    .filter(|&sum| sum <= max_bundle_bytes)
-                    .ok_or(CasError::BundleTooLarge {
-                        max_bytes: max_bundle_bytes,
-                    })?;
-                write_enc(&mut enc, raw.as_slice())?;
-            }
-            enc.flush().map_err(|_| {
-                CasError::Cipher(bak_core::CipherError::Io {
-                    context: "failed flushing encrypted bundle stream".to_owned(),
-                })
-            })
-        })();
-        drop(enc);
-        res
-    };
+    match sink.into_inner() {
+        Ok(output) => {
+            stream_result?;
+            Ok((output, written_payload_bytes))
+        }
+        Err(err @ CasError::BundleTooLarge { .. }) => Err(err),
+        Err(sink_err) => {
+            stream_result?;
+            Err(sink_err)
+        }
+    }
+}
 
-    let output = sink.into_inner()?;
-    stream_result?;
-    Ok((output, written_payload_bytes))
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper writes framed header and verified blobs into the active cipher stream"
+)]
+fn write_bundle_frame<F: SafeFs>(
+    store: &FlatCasStore,
+    fs: &F,
+    ordered_entries: &[bak_core::ExportEntry],
+    header_json: &[u8],
+    header_len_u32: u32,
+    max_bundle_bytes: u64,
+    enc: &mut dyn Write,
+    written_payload_bytes: &mut u64,
+) -> Result<(), CasError> {
+    write_enc(enc, BUNDLE_MAGIC)?;
+    write_enc(enc, &header_len_u32.to_le_bytes())?;
+    write_enc(enc, header_json)?;
+
+    for entry in ordered_entries {
+        if entry.meta.kind != EntryKind::Regular {
+            continue;
+        }
+        let digest = entry.meta.digest.ok_or(CasError::MissingBlobDigest)?;
+        let raw = Zeroizing::new(store.get_blob_verified(fs, &digest)?);
+        let actual_len = raw.len() as u64;
+        if actual_len != entry.meta.size {
+            return Err(CasError::BundleIntegrityMismatch {
+                context: "blob byte length does not match manifest metadata".to_owned(),
+            });
+        }
+        *written_payload_bytes = written_payload_bytes
+            .checked_add(actual_len)
+            .filter(|&sum| sum <= max_bundle_bytes)
+            .ok_or(CasError::BundleTooLarge {
+                max_bytes: max_bundle_bytes,
+            })?;
+        write_enc(enc, raw.as_slice())?;
+    }
+    enc.flush().map_err(|_| {
+        CasError::Cipher(bak_core::CipherError::Io {
+            context: "failed flushing encrypted bundle stream".to_owned(),
+        })
+    })
 }
 
 /// Exports clean entries from an unsealed plan into `out_root` with mode `0600`.
@@ -1050,5 +1099,64 @@ mod tests {
             .err()
             .expect("finalization sink failure must return Err");
         assert!(matches!(err, CasError::Cipher(CipherError::Io { .. })));
+    }
+
+    // Sink that arms on the first flush, which happens at the end of
+    // `write_bundle_frame` right before finalization.
+    struct ArmOnFlushSink {
+        buf: Vec<u8>,
+        armed: Arc<AtomicBool>,
+    }
+
+    impl Write for ArmOnFlushSink {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.armed.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "finish failed"));
+            }
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.armed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stream_encrypted_bundle_should_finalize_age_cipher_via_checked_finish() {
+        let (_, recipient) = crate::generate_pq_keypair();
+        let store =
+            FlatCasStore::new(VerifiedRoot::from_checked_string("/store".to_owned()).unwrap());
+        let armed = Arc::new(AtomicBool::new(false));
+        let sink = CappedWriter::new(
+            ArmOnFlushSink {
+                buf: Vec::new(),
+                armed: Arc::clone(&armed),
+            },
+            16 * 1024,
+        );
+        let cipher = crate::AgeCipher::armored();
+        let res = stream_encrypted_bundle_to_sink(
+            &store,
+            &EmptyFs,
+            &[],
+            b"{}",
+            2,
+            &EncryptionSpec::Recipient(recipient),
+            &cipher,
+            1024,
+            sink,
+        );
+        assert!(armed.load(Ordering::SeqCst));
+        let err = res.err().expect("age finalization failure must return Err");
+        assert!(
+            matches!(
+                &err,
+                CasError::Cipher(CipherError::Io { context })
+                    if context == "failed finalizing age encrypted stream"
+            ),
+            "expected explicit AgeEncryptWriter::finish error, got: {err:?}"
+        );
     }
 }
