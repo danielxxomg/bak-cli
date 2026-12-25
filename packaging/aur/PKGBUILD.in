@@ -44,4 +44,9 @@ package() {
   install -Dm755 "$_dir/bak" "$pkgdir/usr/bin/bak"
   install -Dm644 "$_dir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$_dir/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 "$_dir/server.json" "$pkgdir/usr/share/$pkgname/server.json"
+  local _schema
+  while IFS= read -r -d '' _schema; do
+    install -Dm644 "$_schema" "$pkgdir/usr/share/$pkgname/schemas/v1/${_schema#"$_dir/schemas/v1/"}"
+  done < <(find "$_dir/schemas/v1" -type f -print0)
 }

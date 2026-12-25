@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0-alpha.3] — 2026-12-25
+
+Wave 1 pre-release on the `bak` v2 Rust line (`v1.4.1` remains GitHub Latest until v2 GA). `v2.0.0-alpha.2` remained an unpublished draft while Windows CI failures were resolved.
+
+### Fixed
+
+- **Windows CI 3/3 green:** removed unused `SystemTime` import on Windows in `crates/bak-os/src/fs.rs` (`9ed9e35`), gated Unix-only imports in `crates/bak-os/tests/paths_and_walk.rs` for Windows clippy (`3006767`), and isolated Windows env/path handling in `crates/bak-cli/tests/cli_e2e.rs` (`ef9de6e`).
+- **Q1 release-prep fixes:** consolidated release hardening, error/hint hygiene, and metadata alignment ahead of `alpha.3` tagging.
+- **`deny.toml` `secrecy` policy:** switched `[bans.deny]` entries to modern `crate =` syntax and added a scoped `wrappers = ["age-core"]` exception for transitive `secrecy v0.10.3` (pulled via `age 0.13.0`; never imported by `bak-*`).
+
+### Changed
+
+- **Workspace & crates.io metadata:** bumped workspace and internal path dependency versions to `2.0.0-alpha.3`, and added `readme = "../../README.md"` (ensuring visible `mcp-name: io.github.danielxxomg/bak` on crates.io), `keywords`, and `categories` across all 5 crates.
+- **GitHub Actions hardening & upgrades:** upgraded `actions/checkout` (`v7.0.1`), `actions/upload-artifact` (`v7.0.2`), `actions/download-artifact` (`v8.0.2`), migrated `actions/attest-build-provenance@v3` to `actions/attest` (`v4.2.2`, `node24`), SHA-pinned all workflow actions including `dtolnay/rust-toolchain`, and added `.github/dependabot.yml` for `cargo` and `github-actions`.
+- **Packaging templates:** updated `packaging/aur/PKGBUILD.in` to install `server.json` and `schemas/v1/`, and split `packaging/winget/` into the 3-file `microsoft/winget-pkgs` template format (`danielxxomg.bak.yaml.in`, `danielxxomg.bak.installer.yaml.in`, `danielxxomg.bak.locale.en-US.yaml.in`) with uppercase SHA-256 placeholders.
+
+### Docs & Security
+
+- Rewrote `SECURITY.md` for `bak` v2 (replacing legacy Go v1 documentation), including the `alpha.3` Windows DACL presence-check honesty note.
+- Updated `server.json` (`2.0.0-alpha.3`, fixed `publishNotes`) and `docs/RELEASE.md` (AUR `bak-cli-bin`, Omarchy Marketplace `preview.gif` at HEAD `9919679adf7c`, Azure DevOps global PAT retirement `2027-01-27`, `v1.4.1` / `bak-cli-tap` pinned until GA, and `mcp-publisher validate` + `readme` requirement).
+
+## [2.0.0-alpha.2] — 2026-12-25 *(unpublished draft)*
+
+Cross-OS release candidate tagged at `1a5039d`; held as an unpublished draft due to Windows clippy and test-isolation failures fixed in `alpha.3`.
+
+### Fixed
+
+- Fixed macOS `RawMode`, Windows unused import, and `etcetera` strategy in `bak-os` (`1a5039d`).
+
+## [2.0.0-alpha.1] — 2026-12-25
+
+Initial `bak` v2 Wave 1 Rust contract freeze (clean-slate rewrite replacing legacy Go v1, archived at `archive/v1.5.0-rc3`).
+
+### Added
+
+- 5-crate Rust workspace (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`) with strict DAG boundaries and 3 trait seams (`SafeFs`, `Scheduler`, `BundleCipher`).
+- Flat content-addressed store (`sha2` + `flate2/zlib-rs`), secret scanner, hybrid post-quantum `age 0.13.0` (`mlkem768x25519`) encrypted bundles, and bounded bundle codec.
+- Hardened cross-OS filesystem (`O_NOFOLLOW` / Win32 reparse checks, `File::try_lock`), 3 native OS schedulers (`bak snap --if-changed`), and isolated `TestEnv`.
+- Optional 6-tool stdio MCP server (`rmcp` + single-thread `tokio`, always redacts secrets, omits export/import/config/schedule) and synchronous `bak` CLI (`--json` `wire/v1`, `bak hook` fast path, `bak/v2/config.toml` read-only loading).
+- `schemas/v1/` JSON schemas and golden fixtures, draft `server.json`, 3-OS CI, 6-target native release workflow with Sigstore attestations, and wave-1 packaging templates.
+
+---
+
+## Legacy v1 (Go) — Archived at `archive/v1.5.0-rc3`
+
 ## [1.5.0-rc3]
 
 Fixes the two defects found while validating rc2 on real configuration, and clears the reported vulnerabilities.

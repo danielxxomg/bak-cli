@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+# Template only: render to danielxxomg.bak.locale.en-US.yaml with __VERSION__.
+
+PackageIdentifier: danielxxomg.bak
+PackageVersion: __VERSION__
+PackageLocale: en-US
+Publisher: danielxxomg
+PublisherUrl: https://github.com/danielxxomg
+PublisherSupportUrl: https://github.com/danielxxomg/bak-cli/issues
+PackageName: bak
+PackageUrl: https://github.com/danielxxomg/bak-cli
+License: MIT
+LicenseUrl: https://github.com/danielxxomg/bak-cli/blob/v__VERSION__/LICENSE
+ShortDescription: Local-first history, undo, and encrypted bundles for AI agent configs
+Moniker: bak
+Tags:
+  - ai
+  - backup
+  - cli
+  - config
+  - mcp
+ReleaseNotesUrl: https://github.com/danielxxomg/bak-cli/releases/tag/v__VERSION__
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0
