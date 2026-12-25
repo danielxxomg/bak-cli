@@ -1,45 +1,16 @@
-# Binaries
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-
-# Test binary
-*.test
-
-# Output of go coverage
-*.out
-coverage
-coverage_*
-
-# Dependency directories
-vendor/
-
-# IDE
-.idea/
-.vscode/
+/target/
+.archify/
 *.swp
 *.swo
-
-# OS
+*~
 .DS_Store
 Thumbs.db
-
-# bak build output and backup repository (anchored: unanchored `bak` or `bak/`
-# also matched internal/adapters/bak/, hiding the adapter source from git)
-/bak
-/bak/
-
-# Local tooling (not for repo)
+.env
+.env.*
+*.age
+*.bak
+*.tmp
+.claude/
+.codex/
 .atl/
-.gga
-
-# OpenCode local project config (personal MCP server set)
 opencode.json
-
-# Deprecated brand assets (source variants, not for repo)
-docs/bak-logo-options/
-
-# OpenSpec artifacts (optional — uncomment to exclude)
-# openspec/

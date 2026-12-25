@@ -1,0 +1,14 @@
+[package]
+name = "bak-cas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Flat content-addressed store, manifests, diffs, secret scanner, and age bundles for bak."
+
+[dependencies]
+bak-core = { path = "../bak-core" }
+
+[lints]
+workspace = true

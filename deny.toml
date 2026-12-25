@@ -1,0 +1,34 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "MPL-2.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    { name = "blake3", reason = "Use sha2 (reused from age) to avoid non-optional cc build dep." },
+    { name = "zstd", reason = "Use flate2 with zlib-rs to avoid non-optional cc/pkg-config build deps." },
+    { name = "zstd-sys", reason = "Use flate2 with zlib-rs to avoid C build deps." },
+    { name = "fs4", reason = "Use std::fs::File::{lock, try_lock} (stable since Rust 1.89)." },
+    { name = "fs2", reason = "Use std::fs::File::{lock, try_lock} (stable since Rust 1.89)." },
+    { name = "secrecy", reason = "Unmaintained since 2024; use zeroize with SecretBytes newtype." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

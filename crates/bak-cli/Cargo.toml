@@ -1,0 +1,25 @@
+[package]
+name = "bak-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CLI composition root for bak."
+
+[[bin]]
+name = "bak"
+path = "src/main.rs"
+
+[features]
+default = ["mcp"]
+mcp = ["dep:bak-mcp"]
+
+[dependencies]
+bak-cas = { path = "../bak-cas" }
+bak-core = { path = "../bak-core" }
+bak-mcp = { path = "../bak-mcp", optional = true }
+bak-os = { path = "../bak-os" }
+
+[lints]
+workspace = true

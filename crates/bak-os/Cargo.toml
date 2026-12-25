@@ -1,0 +1,39 @@
+[package]
+name = "bak-os"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cross-OS hardened filesystem, locking, native schedulers, and test isolation for bak."
+
+[dependencies]
+bak-core = { path = "../bak-core" }
+
+[lints.rust]
+# Overrides workspace `forbid` so isolated platform shims can use audited `#[expect(unsafe_code)]`.
+unsafe_code = "deny"
+missing_docs = "deny"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+future_incompatible = { level = "deny", priority = -1 }
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+redundant_clone = "deny"
+large_enum_variant = "deny"
+needless_collect = "deny"
+clone_on_copy = "deny"
+await_holding_lock = "deny"
+lossy_float_literal = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"

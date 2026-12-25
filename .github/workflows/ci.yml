@@ -2,203 +2,54 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/v2]
   pull_request:
-    branches: [main]
+    branches: [main, feat/v2]
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  lint:
-    name: Lint
-    runs-on: ubuntu-latest
-    env:
-      GOTOOLCHAIN: local
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.9'
-
-      - name: Install Task
-        uses: arduino/setup-task@v2
-        with:
-          version: 3.42.1
-
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v8
-        with:
-          version: v2.12.2
-          install-mode: binary
-
-  test:
-    name: Test (${{ matrix.os }})
+  check:
+    name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # `os` MUST be a base matrix key. If it only appears in `include`, every
-        # include object is applied to the single base combination and the last
-        # one wins, collapsing the matrix to a single job. That silently
-        # reduced this job to macOS only: `go test` never ran on ubuntu or
-        # windows, despite the advertised 3-OS matrix.
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        go-version: ['1.26.9']
-        # -race is expensive (~2x time, high memory). Scope it to ubuntu-latest
-        # on every PR; the full race sweep across all platforms runs weekly in
-        # .github/workflows/ci-full-race.yml. See REQ-CI-010.
-        include:
-          - os: ubuntu-latest
-            race: true
-          - os: windows-latest
-            race: false
-          - os: macos-latest
-            race: false
-    env:
-      GOTOOLCHAIN: local
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      # TODO: Pin third-party actions to full commit SHAs before v2.0.0 public release.
+      - uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version: ${{ matrix.go-version }}
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
 
-      - name: Install Task
-        uses: arduino/setup-task@v2
-        with:
-          version: 3.42.1
+      - name: Format check
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --check
 
-      - name: Vet
-        run: task vet
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-      - name: Test
-        run: go test -shuffle=on ${{ matrix.race && '-race' || '' }} ./...
+      - name: Tests
+        run: cargo test --workspace --locked
 
-  coverage:
-    name: Coverage
-    runs-on: ubuntu-latest
-    needs: test
-    env:
-      GOTOOLCHAIN: local
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Doc tests
+        run: cargo test --workspace --doc --locked
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.9'
+      - name: Pure-sync build (no mcp feature)
+        run: cargo build -p bak-cli --no-default-features --locked
 
-      - name: Install Task
-        uses: arduino/setup-task@v2
-        with:
-          version: 3.42.1
-
-      - name: Run coverage
-        run: task cover
-
-      - name: Enforce per-package coverage gate
-        run: task cover:pkg
-
-      - name: Upload to Codecov
-        uses: codecov/codecov-action@v4
-        with:
-          files: coverage.out
-          fail_ci_if_error: false
-
-  security:
-    name: Security
-    runs-on: ubuntu-latest
-    needs: test
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.9'
-
-      - name: Install Task
-        uses: arduino/setup-task@v2
-        with:
-          version: 3.42.1
-
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.4.0
-
-      - name: Install gosec
-        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.27.1
-
-      - name: Run security checks
-        run: task security
-
-  goreleaser:
-    name: GoReleaser Check
-    runs-on: ubuntu-latest
-    needs: [lint, test, coverage, security]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.9'
-
-      - name: Run GoReleaser check
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: latest
-          args: check
-
-  build:
-    name: Build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    needs: [lint, test, coverage, security]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.9'
-
-      - name: Install Task
-        uses: arduino/setup-task@v2
-        with:
-          version: 3.42.1
-
-      - name: Build binary (Unix)
-        if: runner.os != 'Windows'
-        run: go build -o bak .
+      - name: Core dependency firewall
+        if: matrix.os == 'ubuntu-latest'
         shell: bash
-
-      - name: Build binary (Windows)
-        if: runner.os == 'Windows'
-        run: go build -o bak.exe .
-        shell: pwsh
-
-      - name: Verify binary (Unix)
-        if: runner.os != 'Windows'
-        run: ./bak version
-        shell: bash
-
-      - name: Verify binary (Windows)
-        if: runner.os == 'Windows'
-        run: .\bak.exe version
-        shell: pwsh
+        run: |
+          if cargo tree -p bak-core --edges normal | grep -E 'tokio|rmcp|clap|serde_json|rustix|windows-sys|age'; then
+            echo "error: bak-core pulled a forbidden outer-layer dependency"
+            exit 1
+          fi
