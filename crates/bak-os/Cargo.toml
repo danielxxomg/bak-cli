@@ -11,6 +11,10 @@ description = "Cross-OS hardened filesystem, locking, native schedulers, and tes
 default = []
 test-util = []
 
+[[test]]
+name = "fs_contract"
+required-features = ["test-util"]
+
 [dependencies]
 bak-core = { path = "../bak-core" }
 etcetera.workspace = true
