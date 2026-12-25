@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "ok": true,
+  "command": "doctor",
+  "data": {
+    "healthy": true,
+    "checks": [
+      {
+        "id": "store-permissions",
+        "status": "pass",
+        "message": "snapshot store directory permissions are restricted (0700)",
+        "hint": null
+      },
+      {
+        "id": "scheduler-heartbeat",
+        "status": "pass",
+        "message": "systemd-user timer ran within the configured 900s interval",
+        "hint": null
+      },
+      {
+        "id": "legacy-v1-config",
+        "status": "warn",
+        "message": "legacy bak v1 config detected and left untouched in read-only mode",
+        "hint": "v2 reads bak/v2/config.toml exclusively and never migrates v1 files"
+      },
+      {
+        "id": "broken-symlinks",
+        "status": "warn",
+        "message": "1 broken skill symlink detected during metadata scan",
+        "hint": "remove or repair the dangling link in the listed harness directory"
+      }
+    ],
+    "v1_detected_read_only": true,
+    "omarchy_exclusions": {
+      "detected": true,
+      "skipped_symlink_count": 9,
+      "account_store_excluded": true,
+      "rules": [
+        "/usr/share/omarchy/default/agents/skills/*",
+        ".local/state/omarchy/agent-accounts/**",
+        ".local/state/omarchy/agents/accounts/**",
+        ".config/omarchy/credentials/**"
+      ]
+    },
+    "broken_symlinks": [
+      {
+        "path": ".cursor/skills/missing-example",
+        "agent": "cursor",
+        "reason": "symlink target does not exist"
+      }
+    ],
+    "include_credentials": false,
+    "include_credentials_enabled_at": null
+  },
+  "warnings": [
+    "legacy bak v1 config detected; left untouched",
+    "1 broken symlink detected"
+  ],
+  "error": null
+}

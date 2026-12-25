@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/list.schema.json",
+  "title": "bak list --json response",
+  "description": "Wire contract for `bak list --json`. Bounded to 1..200 snapshots per page (MCP tool `bak_list` caps limit at 50 and exposes #/$defs/data).",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "list"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "snapshotId": {
+      "type": "string",
+      "pattern": "^snap_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}$"
+    },
+    "utcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "snapshotReason": {
+      "type": "string",
+      "enum": [
+        "manual",
+        "scheduled",
+        "hook",
+        "pre-restore",
+        "pre-export"
+      ]
+    },
+    "snapshotSummary": {
+      "type": "object",
+      "required": [
+        "id",
+        "created_at",
+        "reason",
+        "label",
+        "agents",
+        "file_count",
+        "dedup_bytes",
+        "contains_credentials",
+        "contains_rotating_auth"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/snapshotId"
+        },
+        "created_at": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "reason": {
+          "$ref": "#/$defs/snapshotReason"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "agents": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "file_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dedup_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "contains_credentials": {
+          "type": "boolean"
+        },
+        "contains_rotating_auth": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "limit",
+        "next_cursor",
+        "snapshots"
+      ],
+      "properties": {
+        "limit": {
+          "description": "Effective page bound applied (1..200 for CLI, 1..50 for MCP).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "next_cursor": {
+          "description": "Deterministic opaque cursor for the next page, or null when exhausted.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "snapshots": {
+          "description": "Newest-first snapshot metadata summaries.",
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/snapshotSummary"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

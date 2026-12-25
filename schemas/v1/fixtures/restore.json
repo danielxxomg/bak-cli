@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "ok": true,
+  "command": "restore",
+  "data": {
+    "phase": "applied",
+    "target_snapshot_id": "snap_20261225T030000Z_11223344",
+    "confirm_token": null,
+    "expires_at": null,
+    "safety_snapshot_id": "snap_20261225T042100Z_9f8e7d6c",
+    "restored_count": 2,
+    "skipped_credential_count": 1,
+    "files": [
+      {
+        "path": ".claude/settings.json",
+        "action": "restore",
+        "is_credential": false
+      },
+      {
+        "path": ".codex/agents/reviewer.toml",
+        "action": "delete",
+        "is_credential": false
+      },
+      {
+        "path": ".codex/auth.json",
+        "action": "skip_credential",
+        "is_credential": true
+      }
+    ],
+    "warnings": [
+      "1 credential-flagged file skipped because include_credentials is false"
+    ]
+  },
+  "warnings": [],
+  "error": null
+}

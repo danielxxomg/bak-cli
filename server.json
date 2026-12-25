@@ -1,0 +1,42 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.danielxxomg/bak",
+  "title": "bak",
+  "description": "Local-first AI agent config history, redacted diffs, and guarded restore via stdio MCP.",
+  "repository": {
+    "url": "https://github.com/danielxxomg/bak-cli",
+    "source": "github"
+  },
+  "version": "2.0.0-alpha.0",
+  "packages": [
+    {
+      "registryType": "cargo",
+      "registryBaseUrl": "https://crates.io",
+      "identifier": "bak-cli",
+      "version": "2.0.0-alpha.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Run the local stdio MCP server (read/checkpoint-only unless --allow-restore is explicitly passed)."
+        }
+      ]
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "status": "draft",
+      "publisherPlaceholder": "io.github.danielxxomg/bak",
+      "versionPlaceholder": "2.0.0-alpha.0",
+      "publishNotes": "Draft manifest only. Before publishing via mcp-publisher: confirm crates.io package name availability, replace 2.0.0-alpha.0 with the released version, include visible 'mcp-name: io.github.danielxxomg/bak' text in the crate README (crates.io strips HTML comments), and run `mcp-publisher validate` against the live schema.",
+      "transportSecurity": {
+        "networkAccess": false,
+        "credentialRedaction": "always",
+        "destructiveToolsDisabledByDefault": true
+      }
+    }
+  }
+}

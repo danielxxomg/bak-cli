@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/restore.schema.json",
+  "title": "bak restore / undo --json response",
+  "description": "Wire contract for two-phase atomic `bak restore --json` and `bak undo --json`. MCP tools `bak_restore_preview` (phase=preview) and `bak_restore` (phase=applied, requires --allow-restore) expose #/$defs/data.",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "enum": [
+        "restore",
+        "undo"
+      ]
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "snapshotId": {
+      "type": "string",
+      "pattern": "^snap_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}$"
+    },
+    "confirmToken": {
+      "type": "string",
+      "pattern": "^ctok_[0-9a-f]{16}$"
+    },
+    "utcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "restoreFile": {
+      "type": "object",
+      "required": [
+        "path",
+        "action",
+        "is_credential"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "restore",
+            "delete",
+            "create",
+            "skip_credential",
+            "unchanged"
+          ]
+        },
+        "is_credential": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "phase",
+        "target_snapshot_id",
+        "confirm_token",
+        "expires_at",
+        "safety_snapshot_id",
+        "restored_count",
+        "skipped_credential_count",
+        "files",
+        "warnings"
+      ],
+      "properties": {
+        "phase": {
+          "type": "string",
+          "enum": [
+            "preview",
+            "applied"
+          ]
+        },
+        "target_snapshot_id": {
+          "$ref": "#/$defs/snapshotId"
+        },
+        "confirm_token": {
+          "description": "15-minute TTL confirmation token emitted only in preview phase.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/confirmToken"
+            }
+          ]
+        },
+        "expires_at": {
+          "description": "UTC expiry of confirm_token in preview phase; null in applied phase.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/utcTimestamp"
+            }
+          ]
+        },
+        "safety_snapshot_id": {
+          "description": "Mandatory pre-restore safety snapshot ID created before applying changes; null in preview phase.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/snapshotId"
+            }
+          ]
+        },
+        "restored_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped_credential_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/restoreFile"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "phase": {
+            "const": "preview"
+          }
+        },
+        "required": [
+          "phase"
+        ]
+      },
+      "then": {
+        "properties": {
+          "confirm_token": {
+            "$ref": "#/$defs/confirmToken"
+          },
+          "expires_at": {
+            "$ref": "#/$defs/utcTimestamp"
+          },
+          "safety_snapshot_id": {
+            "type": "null"
+          },
+          "restored_count": {
+            "const": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "confirm_token": {
+            "type": "null"
+          },
+          "expires_at": {
+            "type": "null"
+          },
+          "safety_snapshot_id": {
+            "$ref": "#/$defs/snapshotId"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

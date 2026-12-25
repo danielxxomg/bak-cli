@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/snap.schema.json",
+  "title": "bak snap --json response",
+  "description": "Wire contract for `bak snap --json`. MCP tool `bak_snap` exposes #/$defs/data as its outputSchema and always uses --if-changed semantics.",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "snap"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "snapshotId": {
+      "type": "string",
+      "pattern": "^snap_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}$"
+    },
+    "snapshotReason": {
+      "type": "string",
+      "enum": [
+        "manual",
+        "scheduled",
+        "hook",
+        "pre-restore",
+        "pre-export"
+      ]
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "created",
+        "reason",
+        "snapshot_id",
+        "contains_credentials",
+        "skipped_count",
+        "dedup_bytes"
+      ],
+      "properties": {
+        "created": {
+          "description": "True if a new snapshot manifest was appended; false when --if-changed or debounce skipped creation.",
+          "type": "boolean"
+        },
+        "reason": {
+          "$ref": "#/$defs/snapshotReason"
+        },
+        "snapshot_id": {
+          "description": "Newly created snapshot ID, or latest unchanged snapshot ID (null if store is empty).",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/snapshotId"
+            }
+          ]
+        },
+        "contains_credentials": {
+          "description": "True only when include_credentials is enabled and at least one credential-flagged file was captured.",
+          "type": "boolean"
+        },
+        "skipped_count": {
+          "description": "Count of files skipped by credential policy, Tier-0 exclusions, or stock symlink rules.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "dedup_bytes": {
+          "description": "Compressed CAS blob bytes stored across this snapshot (0 when created is false).",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "if": {
+        "properties": {
+          "created": {
+            "const": true
+          }
+        },
+        "required": [
+          "created"
+        ]
+      },
+      "then": {
+        "properties": {
+          "snapshot_id": {
+            "$ref": "#/$defs/snapshotId"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

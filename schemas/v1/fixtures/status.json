@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "ok": true,
+  "command": "status",
+  "data": {
+    "state": "drifted",
+    "tracked_agents": [
+      "claude",
+      "codex",
+      "opencode",
+      "gemini"
+    ],
+    "drifted_count": 3,
+    "last_snapshot": {
+      "id": "snap_20261225T041812Z_a1b2c3d4",
+      "created_at": "2026-12-25T04:18:12Z",
+      "reason": "hook",
+      "file_count": 284,
+      "dedup_bytes": 1642012,
+      "contains_credentials": false
+    },
+    "scheduler": {
+      "installed": true,
+      "backend": "systemd-user",
+      "interval_seconds": 900,
+      "last_run_at": "2026-12-25T04:15:00Z",
+      "stale": false
+    },
+    "security": {
+      "include_credentials": false,
+      "include_credentials_enabled_at": null,
+      "store_mode": "0700"
+    }
+  },
+  "warnings": [],
+  "error": null
+}

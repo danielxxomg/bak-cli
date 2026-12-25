@@ -1,0 +1,6 @@
+{
+  "code": "DRIFT_CONFLICT",
+  "message": "live config changed after restore preview",
+  "retryable": true,
+  "hint": "re-run restore --dry-run to review the updated diff and obtain a fresh confirm_token"
+}

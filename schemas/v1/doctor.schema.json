@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/doctor.schema.json",
+  "title": "bak doctor --json response",
+  "description": "Wire contract for read-only `bak doctor --json` health, permission, legacy-v1 detection, Omarchy exclusion, symlink, and credential-policy checks.",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "doctor"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "utcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "check": {
+      "type": "object",
+      "required": [
+        "id",
+        "status",
+        "message",
+        "hint"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "warn",
+            "fail",
+            "skip"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "omarchyExclusions": {
+      "type": "object",
+      "required": [
+        "detected",
+        "skipped_symlink_count",
+        "account_store_excluded",
+        "rules"
+      ],
+      "properties": {
+        "detected": {
+          "type": "boolean"
+        },
+        "skipped_symlink_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "account_store_excluded": {
+          "description": "True when Omarchy Tier-0 account stores are hard-excluded unconditionally.",
+          "type": "boolean"
+        },
+        "rules": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "brokenSymlink": {
+      "type": "object",
+      "required": [
+        "path",
+        "agent",
+        "reason"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "healthy",
+        "checks",
+        "v1_detected_read_only",
+        "omarchy_exclusions",
+        "broken_symlinks",
+        "include_credentials",
+        "include_credentials_enabled_at"
+      ],
+      "properties": {
+        "healthy": {
+          "type": "boolean"
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/check"
+          }
+        },
+        "v1_detected_read_only": {
+          "description": "True when legacy bak v1 config was detected; v2 never mutates or migrates it on read.",
+          "type": "boolean"
+        },
+        "omarchy_exclusions": {
+          "$ref": "#/$defs/omarchyExclusions"
+        },
+        "broken_symlinks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/brokenSymlink"
+          }
+        },
+        "include_credentials": {
+          "type": "boolean"
+        },
+        "include_credentials_enabled_at": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/utcTimestamp"
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "include_credentials": {
+            "const": false
+          }
+        },
+        "required": [
+          "include_credentials"
+        ]
+      },
+      "then": {
+        "properties": {
+          "include_credentials_enabled_at": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "include_credentials_enabled_at": {
+            "$ref": "#/$defs/utcTimestamp"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "ok": true,
+  "command": "undo",
+  "data": {
+    "phase": "applied",
+    "target_snapshot_id": "snap_20261225T042100Z_9f8e7d6c",
+    "confirm_token": null,
+    "expires_at": null,
+    "safety_snapshot_id": "snap_20261225T042500Z_7a6b5c4d",
+    "restored_count": 2,
+    "skipped_credential_count": 0,
+    "files": [
+      {
+        "path": ".claude/settings.json",
+        "action": "restore",
+        "is_credential": false
+      },
+      {
+        "path": ".codex/agents/reviewer.toml",
+        "action": "create",
+        "is_credential": false
+      }
+    ],
+    "warnings": []
+  },
+  "warnings": [],
+  "error": null
+}

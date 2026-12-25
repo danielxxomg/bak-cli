@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/envelope.schema.json",
+  "title": "bak wire v1 response envelope",
+  "description": "Base stdout envelope emitted by all `bak --json` commands (schema_version 1). Diagnostics go to stderr in human mode or warnings[] in JSON mode.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "ok",
+    "command",
+    "data",
+    "warnings",
+    "error"
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "Wire contract schema version. Frozen at 1 for the v2.x wire/v1 contract.",
+      "const": 1
+    },
+    "ok": {
+      "description": "True when the command succeeded; false when error is populated.",
+      "type": "boolean"
+    },
+    "command": {
+      "description": "Top-level bak command name that produced this envelope.",
+      "type": "string",
+      "enum": [
+        "status",
+        "snap",
+        "list",
+        "diff",
+        "restore",
+        "undo",
+        "export",
+        "import",
+        "doctor",
+        "schedule",
+        "hook",
+        "config"
+      ]
+    },
+    "data": {
+      "description": "Command-specific payload object when ok is true; null when ok is false.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "warnings": {
+      "description": "Non-fatal warnings emitted during command execution.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "error": {
+      "description": "Structured error object when ok is false; null when ok is true.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "error.schema.json"
+        }
+      ]
+    }
+  },
+  "if": {
+    "properties": {
+      "ok": {
+        "const": true
+      }
+    },
+    "required": [
+      "ok"
+    ]
+  },
+  "then": {
+    "properties": {
+      "data": {
+        "type": "object"
+      },
+      "error": {
+        "type": "null"
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "data": {
+        "type": "null"
+      },
+      "error": {
+        "$ref": "error.schema.json"
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "ok": true,
+  "command": "snap",
+  "data": {
+    "created": true,
+    "reason": "hook",
+    "snapshot_id": "snap_20261225T041812Z_a1b2c3d4",
+    "contains_credentials": false,
+    "skipped_count": 12,
+    "dedup_bytes": 1642012
+  },
+  "warnings": [],
+  "error": null
+}

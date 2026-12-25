@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "ok": true,
+  "command": "restore",
+  "data": {
+    "phase": "preview",
+    "target_snapshot_id": "snap_20261225T030000Z_11223344",
+    "confirm_token": "ctok_e5f6a7b8c9d01234",
+    "expires_at": "2026-12-25T04:36:00Z",
+    "safety_snapshot_id": null,
+    "restored_count": 0,
+    "skipped_credential_count": 1,
+    "files": [
+      {
+        "path": ".claude/settings.json",
+        "action": "restore",
+        "is_credential": false
+      },
+      {
+        "path": ".codex/agents/reviewer.toml",
+        "action": "delete",
+        "is_credential": false
+      },
+      {
+        "path": ".codex/auth.json",
+        "action": "skip_credential",
+        "is_credential": true
+      }
+    ],
+    "warnings": [
+      "1 credential-flagged file skipped because include_credentials is false"
+    ]
+  },
+  "warnings": [
+    "dry-run only: pass --confirm-token ctok_e5f6a7b8c9d01234 to apply restore"
+  ],
+  "error": null
+}

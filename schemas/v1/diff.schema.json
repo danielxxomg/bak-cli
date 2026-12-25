@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/diff.schema.json",
+  "title": "bak diff --json response",
+  "description": "Wire contract for `bak diff --json`. Zero raw secrets are ever permitted in --json or MCP output (--show-secrets is TTY-only and returns exit 4 otherwise). MCP tool `bak_diff` exposes #/$defs/data.",
+  "$comment": "JSON diff responses are bounded to max_lines <= 200 lines per file and 64 KiB total payload size (truncated: true when clipped). Binary files expose metadata only (size_bytes, sha256_prefix, hunk: null). Credential-flagged files are unconditionally redacted even when include_credentials is true.",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "diff"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "snapshotRef": {
+      "type": "string",
+      "pattern": "^(live|snap_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8})$"
+    },
+    "diffStatus": {
+      "type": "string",
+      "enum": [
+        "added",
+        "removed",
+        "modified",
+        "type_changed",
+        "skipped_credential",
+        "unchanged"
+      ]
+    },
+    "redactedMarker": {
+      "type": "string",
+      "enum": [
+        "[REDACTED: credential file]",
+        "[REDACTED: credential file excluded from MCP output]"
+      ]
+    },
+    "fileDiff": {
+      "type": "object",
+      "required": [
+        "path",
+        "agent",
+        "status",
+        "binary",
+        "redacted",
+        "size_bytes",
+        "sha256_prefix",
+        "hunk",
+        "lines_added",
+        "lines_removed"
+      ],
+      "properties": {
+        "path": {
+          "description": "Canonical forward-slash relative path without home directory prefixes.",
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "status": {
+          "$ref": "#/$defs/diffStatus"
+        },
+        "binary": {
+          "type": "boolean"
+        },
+        "redacted": {
+          "type": "boolean"
+        },
+        "size_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "sha256_prefix": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8,64}$"
+            }
+          ]
+        },
+        "hunk": {
+          "description": "Unified diff text, redaction marker, or null for stat-only/binary/unchanged entries.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lines_added": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lines_removed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "if": {
+        "anyOf": [
+          {
+            "properties": {
+              "status": {
+                "const": "skipped_credential"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "properties": {
+              "redacted": {
+                "const": true
+              }
+            },
+            "required": [
+              "redacted"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "redacted": {
+            "const": true
+          },
+          "hunk": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/redactedMarker"
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "from",
+        "to",
+        "stat_only",
+        "max_lines",
+        "truncated",
+        "files"
+      ],
+      "properties": {
+        "from": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/snapshotRef"
+            }
+          ]
+        },
+        "to": {
+          "$ref": "#/$defs/snapshotRef"
+        },
+        "stat_only": {
+          "type": "boolean"
+        },
+        "max_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fileDiff"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

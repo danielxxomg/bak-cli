@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/error.schema.json",
+  "title": "bak wire v1 error object",
+  "description": "Canonical structured error returned in envelope.error when ok is false. Messages must start lowercase, include operation context, and never contain secrets, tokens, or raw usernames/home paths.",
+  "$comment": "Canonical code -> process exit code mapping: DRIFT_CONFLICT=3 (live config changed after preview); TOKEN_EXPIRED=3 (confirm_token expired, missing, or mismatched); CREDENTIAL_POLICY_BLOCKED=4 (credential opt-in/--confirm-credentials missing, credential entries rejected on import, or --show-secrets blocked in non-TTY/--json); ENCRYPTION_REQUIRED=4 (age recipient/passphrase required when credentials included or --plain-dir forbidden); SCAN_FOUND_SECRETS=4 (export scanner detected secret material in secret-free/--plain-dir export); VALIDATION_ERROR=2 (invalid CLI usage, path traversal, bad slug/config, or hook --fail-closed block); IO_ERROR=1 (filesystem or atomic replace failure); CAS_CORRUPT=1 (missing blob, digest mismatch, or malformed manifest); LOCK_BUSY=1 (CAS write lock held by another process; bak hook skips gracefully with exit 0); ENV_MISSING=5 (store missing/unwritable or native OS scheduler unavailable); UNSUPPORTED_OPERATION=1 (operation unsupported on current OS or disabled in current mode).",
+  "type": "object",
+  "required": [
+    "code",
+    "message",
+    "retryable",
+    "hint"
+  ],
+  "properties": {
+    "code": {
+      "description": "Stable machine-readable error code.",
+      "type": "string",
+      "enum": [
+        "DRIFT_CONFLICT",
+        "TOKEN_EXPIRED",
+        "CREDENTIAL_POLICY_BLOCKED",
+        "ENCRYPTION_REQUIRED",
+        "VALIDATION_ERROR",
+        "IO_ERROR",
+        "CAS_CORRUPT",
+        "LOCK_BUSY",
+        "ENV_MISSING",
+        "UNSUPPORTED_OPERATION",
+        "SCAN_FOUND_SECRETS"
+      ]
+    },
+    "message": {
+      "description": "Lowercase contextual error message free of secrets, tokens, raw usernames, and home paths.",
+      "type": "string",
+      "minLength": 1
+    },
+    "retryable": {
+      "description": "True when the caller can safely retry after refreshing state or waiting for a lock.",
+      "type": "boolean"
+    },
+    "hint": {
+      "description": "Optional actionable remediation hint for users and thin UI clients.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false
+}
