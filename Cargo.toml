@@ -15,6 +15,48 @@ rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/danielxxomg/bak-cli"
 
+[workspace.dependencies]
+# Core & CLI
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+etcetera = "0.11.0"
+camino = { version = "1.2.6", features = ["serde1"] }
+indexmap = { version = "2.15.0", features = ["serde"] }
+
+# Flat CAS, diff & FS (File::lock / try_lock is stdlib since Rust 1.89)
+sha2 = "0.11.3"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+walkdir = "3.1.1"
+globset = "0.4.22"
+similar = "3.3.0"
+tempfile = "3.27.0"
+
+# OS shims (bak-os only; pin windows-sys 0.61 to dedup with tempfile & etcetera)
+rustix = { version = "1.1.7", features = ["fs"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security"] }
+
+# Crypto & lightweight export scanner
+age = { version = "0.13.0", default-features = false, features = ["armor", "legacy-decrypt"] }
+zeroize = { version = "1.9.2", features = ["derive"] }
+aho-corasick = "1.1.5"
+regex-lite = "0.1.9"
+
+# Async MCP edge (bak-mcp only; booted solely inside `bak mcp`)
+rmcp = { version = "3.17.0", default-features = false, features = ["server", "transport-io", "macros"] }
+tokio = { version = "1.55.0", default-features = false, features = ["rt", "io-std", "io-util", "sync", "time"] }
+
+# Errors, logging & testing
+thiserror = "2.0.24"
+anyhow = "1.0.105"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "env-filter"] }
+insta = { version = "1.49.0", features = ["json"] }
+proptest = "1.12.0"
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"
