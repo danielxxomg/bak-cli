@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use bak_core::error::FsError;
 use bak_core::ports::{SafeFs, ScheduleInterval, ScheduleStatus, Scheduler};
 use bak_core::types::{CanonicalRelPath, CaseFoldKey, EntryKind, ProfileSlug, VerifiedRoot};
-use bak_os::OsFs;
 use bak_os::test_util::{FakeScheduler, MemoryFs, SchedulerCall, TestEnv};
+use bak_os::{OsFs, WindowsAclStatus, inspect_private_dir_acl};
 use tempfile::TempDir;
 
 fn rel(raw: &str) -> CanonicalRelPath {
@@ -210,6 +210,103 @@ fn os_fs_enforces_unix_permissions_and_rejects_escape_symlinks() {
 
     // verify_root rejects regular files.
     assert!(OsFs::verify_root(&outside_file).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn inspect_private_dir_acl_reports_unsupported_on_unix() {
+    let temp = TempDir::new().unwrap();
+    assert_eq!(
+        inspect_private_dir_acl(temp.path()).unwrap(),
+        WindowsAclStatus::Unsupported
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn os_fs_hardens_and_verifies_windows_protected_dacl() {
+    let temp = TempDir::new().unwrap();
+    let root = OsFs::verify_root(temp.path()).unwrap();
+    let fs = OsFs::new();
+
+    // Fresh TempDir inherits parent %TEMP% ACLs rather than a protected user-SID-only DACL.
+    assert_eq!(
+        inspect_private_dir_acl(temp.path()).unwrap(),
+        WindowsAclStatus::UnprotectedOrBroad
+    );
+
+    let vault = temp.path().join("vault");
+    fs.ensure_private_dir(&root, Some(&rel("vault"))).unwrap();
+    assert_eq!(
+        inspect_private_dir_acl(&vault).unwrap(),
+        WindowsAclStatus::ProtectedUserSidOnly
+    );
+
+    // Confirm files remain readable/writable under the hardened inheritable ACE.
+    fs.write_atomic(&root, &rel("vault/secret.json"), b"{}", 0o600)
+        .unwrap();
+    assert_eq!(
+        fs.read_file(&root, &rel("vault/secret.json")).unwrap(),
+        b"{}"
+    );
+
+    // Hardening an existing root directory replaces inherited grants in place.
+    fs.ensure_private_dir(&root, None).unwrap();
+    assert_eq!(
+        inspect_private_dir_acl(temp.path()).unwrap(),
+        WindowsAclStatus::ProtectedUserSidOnly
+    );
+
+    // Non-directory targets are rejected.
+    assert!(inspect_private_dir_acl(&vault.join("secret.json")).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn os_fs_rejects_broad_or_deny_aces_on_windows_temp_dirs() {
+    use std::process::Command;
+
+    let temp = TempDir::new().unwrap();
+    let root = OsFs::verify_root(temp.path()).unwrap();
+    let fs = OsFs::new();
+
+    for (name, args) in [
+        ("everyone", ["/grant", "*S-1-1-0:(OI)(CI)R"]),
+        ("users", ["/grant", "*S-1-5-32-545:(OI)(CI)R"]),
+        // Deny ANONYMOUS LOGON rather than Everyone so TempDir drop can always clean up.
+        ("deny_anon", ["/deny", "*S-1-5-7:(OI)(CI)R"]),
+    ] {
+        let dir_rel = rel(name);
+        let dir_path = temp.path().join(name);
+        fs.ensure_private_dir(&root, Some(&dir_rel)).unwrap();
+        assert_eq!(
+            inspect_private_dir_acl(&dir_path).unwrap(),
+            WindowsAclStatus::ProtectedUserSidOnly
+        );
+
+        let output = Command::new("icacls")
+            .arg(&dir_path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "icacls failed for {name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            inspect_private_dir_acl(&dir_path).unwrap(),
+            WindowsAclStatus::UnprotectedOrBroad,
+            "expected UnprotectedOrBroad for {name}"
+        );
+
+        // Re-running ensure_private_dir strips unexpected grants and restores protection.
+        fs.ensure_private_dir(&root, Some(&dir_rel)).unwrap();
+        assert_eq!(
+            inspect_private_dir_acl(&dir_path).unwrap(),
+            WindowsAclStatus::ProtectedUserSidOnly
+        );
+    }
 }
 
 #[test]

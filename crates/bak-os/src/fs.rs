@@ -8,7 +8,9 @@
 //!
 //! On Windows, reads share `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`,
 //! reparse points are rejected before treating entries as regular files or
-//! directories, atomic overwrites retry `ReplaceFileW` with bounded backoff on
+//! directories, private directories are hardened and verified with a protected
+//! user-SID-only DACL (`SE_DACL_PROTECTED` with no inherited or broad ACEs),
+//! atomic overwrites retry `ReplaceFileW` with bounded backoff on
 //! `ERROR_SHARING_VIOLATION`, and `create_symlink_relative` returns
 //! [`FsError::Unsupported`].
 
@@ -17,6 +19,48 @@ use std::path::Path;
 use bak_core::error::FsError;
 use bak_core::ports::SafeFs;
 use bak_core::types::{CanonicalRelPath, VerifiedRoot};
+
+/// Classification of a directory's Windows discretionary ACL (DACL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsAclStatus {
+    /// The DACL has `SE_DACL_PROTECTED` set, is non-empty, contains only
+    /// non-inherited `ACCESS_ALLOWED_ACE` entries for the current process user
+    /// SID, and includes at least one effective non-zero allow ACE on the
+    /// directory itself.
+    ProtectedUserSidOnly,
+    /// The DACL lacks `SE_DACL_PROTECTED`, is empty, includes inherited ACEs,
+    /// contains non-allow ACEs (such as deny or audit ACEs), or grants access
+    /// to any SID other than the current process user SID.
+    UnprotectedOrBroad,
+    /// The directory carries no DACL (NULL DACL) or `SE_DACL_PRESENT` is clear.
+    MissingDacl,
+    /// The current platform does not use Windows DACLs.
+    Unsupported,
+}
+
+/// Inspects `path`'s Windows DACL without following symlinks or reparse points.
+///
+/// On non-Windows platforms this always returns
+/// `Ok(WindowsAclStatus::Unsupported)`.
+///
+/// # Errors
+///
+/// On Windows, returns [`FsError::NotFound`] if `path` does not exist,
+/// [`FsError::SymlinkRefused`] if `path` is a reparse point,
+/// [`FsError::PermissionDenied`] if querying the process token or security
+/// descriptor is denied or malformed, or [`FsError::Io`] if `path` is not a
+/// directory or another OS error occurs.
+pub fn inspect_private_dir_acl(path: &Path) -> Result<WindowsAclStatus, FsError> {
+    #[cfg(windows)]
+    {
+        imp::inspect_private_dir_acl(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(WindowsAclStatus::Unsupported)
+    }
+}
 
 /// Production OS filesystem adapter implementing [`SafeFs`].
 #[derive(Debug, Default, Clone, Copy)]
@@ -588,20 +632,86 @@ mod imp {
     use bak_core::ports::{DirEntry, LockGuard, SafeFs};
     use bak_core::types::{CanonicalRelPath, EntryKind, EntryMeta, VerifiedRoot};
     use tempfile::NamedTempFile;
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
+        ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
     use windows_sys::Win32::Security::{
-        DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorDacl,
-        PSECURITY_DESCRIPTOR,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
+        AclSizeInformation, AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE,
+        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetLengthSid,
+        GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
+        InitializeAcl, IsValidAcl, IsValidSid, OBJECT_INHERIT_ACE,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+        SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        REPLACEFILE_WRITE_THROUGH, ReplaceFileW,
+        FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, REPLACEFILE_WRITE_THROUGH, ReplaceFileW,
     };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    use super::{OsFs, map_io_error, validate_relative_symlink_target};
+    use super::{OsFs, WindowsAclStatus, map_io_error, validate_relative_symlink_target};
 
     const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     const REPLACE_RETRY_DELAYS_MS: [u64; 5] = [10, 20, 40, 80, 160];
+    const ACCESS_ALLOWED_ACE_TYPE_U8: u8 = 0;
+    const INHERITED_ACE_U8: u8 = 0x10;
+    const INHERIT_ONLY_ACE_U8: u8 = 0x08;
+    const MIN_SID_BYTES: usize = 8;
+
+    /// RAII guard for owned Win32 kernel/security handles (closed via `CloseHandle`).
+    struct OwnedHandle(HANDLE);
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is an owned non-null handle returned by OpenProcessToken
+                // and is closed once when this guard is dropped.
+                #[expect(
+                    unsafe_code,
+                    reason = "closing an owned Win32 token handle requires CloseHandle"
+                )]
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    /// RAII guard for buffers allocated by Win32 security APIs (freed via `LocalFree`).
+    struct LocalAllocGuard(HLOCAL);
+
+    impl Drop for LocalAllocGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is an owned non-null pointer allocated by
+                // GetNamedSecurityInfoW and freed once with LocalFree on drop.
+                #[expect(
+                    unsafe_code,
+                    reason = "freeing Win32-allocated security descriptors requires LocalFree"
+                )]
+                unsafe {
+                    let _ = LocalFree(self.0);
+                }
+            }
+        }
+    }
+
+    /// Owned, 8-byte-aligned copy of a validated Win32 SID.
+    struct OwnedSid {
+        words: Vec<u64>,
+        len: u32,
+    }
+
+    impl OwnedSid {
+        fn as_psid(&mut self) -> PSID {
+            self.words.as_mut_ptr().cast()
+        }
+    }
 
     fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
         meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -708,75 +818,424 @@ mod imp {
         })
     }
 
-    /// Best-effort DACL presence check on Windows.
-    ///
-    /// Full SID-only protected-DACL enforcement requires `Win32_System_Threading`
-    /// (`OpenProcessToken`) and live Windows CI verification; this check only
-    /// confirms the directory carries an explicit DACL rather than a NULL DACL.
-    fn verify_dacl_present(dir: &Path) -> Result<(), FsError> {
-        let path_w = to_wide_nul(dir);
-        let mut needed: u32 = 0;
+    fn map_win32_error(op: &str, code: u32) -> FsError {
+        match code {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => FsError::NotFound,
+            ERROR_ACCESS_DENIED => FsError::PermissionDenied,
+            _ => FsError::Io {
+                context: format!("{op}: win32 error {code}"),
+            },
+        }
+    }
 
-        // SAFETY: querying required buffer size with a null output pointer is documented
-        // by GetFileSecurityW; `path_w` is NUL-terminated and outlives the call.
+    fn check_dir_not_reparse(path: &Path, op: &str) -> Result<(), FsError> {
+        let meta = std::fs::symlink_metadata(path).map_err(|err| map_io_error(op, &err))?;
+        if is_reparse_point(&meta) {
+            return Err(FsError::SymlinkRefused);
+        }
+        if !meta.is_dir() {
+            return Err(FsError::Io {
+                context: format!("{op}: path is not a directory"),
+            });
+        }
+        Ok(())
+    }
+
+    fn copy_sid_from_token_user(buf: &[u64], written_usize: usize) -> Result<OwnedSid, FsError> {
+        let word_size = std::mem::size_of::<u64>();
+        // SAFETY: `buf` holds at least `size_of::<TOKEN_USER>()` initialized bytes
+        // populated by GetTokenInformation(TokenUser).
         #[expect(
             unsafe_code,
-            reason = "reading directory DACL presence requires GetFileSecurityW"
+            reason = "decoding TOKEN_USER returned by GetTokenInformation requires unaligned read"
         )]
-        unsafe {
-            GetFileSecurityW(
-                path_w.as_ptr(),
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                0,
-                &raw mut needed,
-            );
-        }
-        if needed == 0 {
+        let token_user = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_USER>()) };
+        let sid_ptr = token_user.User.Sid;
+        if sid_ptr.is_null() {
             return Err(FsError::PermissionDenied);
         }
 
-        let mut buf = vec![0u8; usize::try_from(needed).unwrap_or(0)];
-        let mut out_len: u32 = 0;
-
-        // SAFETY: `buf` is allocated with `needed` bytes and remains valid for the call
-        // and subsequent GetSecurityDescriptorDacl inspection.
+        // SAFETY: `sid_ptr` is non-null and points into `buf` returned by TokenUser.
         #[expect(
             unsafe_code,
-            reason = "inspecting directory DACL presence requires GetFileSecurityW/GetSecurityDescriptorDacl"
+            reason = "validating and measuring the Win32 SID requires IsValidSid/GetLengthSid"
         )]
-        let (ok, dacl_present, dacl_ptr) = unsafe {
-            let sd: PSECURITY_DESCRIPTOR = buf.as_mut_ptr().cast();
-            let fetched = GetFileSecurityW(
-                path_w.as_ptr(),
-                DACL_SECURITY_INFORMATION,
-                sd,
-                needed,
-                &raw mut out_len,
+        let (sid_valid, sid_len) = unsafe {
+            let valid = IsValidSid(sid_ptr) != 0;
+            let len = if valid { GetLengthSid(sid_ptr) } else { 0 };
+            (valid, len)
+        };
+        let sid_len_usize = usize::try_from(sid_len).map_err(|_| FsError::PermissionDenied)?;
+        let max_sid = usize::try_from(SECURITY_MAX_SID_SIZE).unwrap_or(68);
+        if !sid_valid || !(MIN_SID_BYTES..=max_sid).contains(&sid_len_usize) {
+            return Err(FsError::PermissionDenied);
+        }
+
+        let buf_start = buf.as_ptr().addr();
+        let buf_end = buf_start
+            .checked_add(written_usize)
+            .ok_or(FsError::PermissionDenied)?;
+        let sid_start = sid_ptr.addr();
+        let sid_end = sid_start
+            .checked_add(sid_len_usize)
+            .ok_or(FsError::PermissionDenied)?;
+        if sid_start < buf_start || sid_end > buf_end {
+            return Err(FsError::PermissionDenied);
+        }
+
+        let mut words = vec![0u64; sid_len_usize.div_ceil(word_size)];
+        // SAFETY: `sid_ptr` is a validated SID fully contained inside `buf[..written_usize]`
+        // and `words` is a disjoint allocation with at least `sid_len_usize` writable bytes.
+        #[expect(
+            unsafe_code,
+            reason = "copying validated Win32 SID bytes into an owned aligned buffer"
+        )]
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                sid_ptr.cast::<u8>(),
+                words.as_mut_ptr().cast::<u8>(),
+                sid_len_usize,
             );
-            if fetched == 0 {
-                (0, 0, std::ptr::null_mut())
+        }
+        Ok(OwnedSid {
+            words,
+            len: sid_len,
+        })
+    }
+
+    fn current_process_user_sid() -> Result<OwnedSid, FsError> {
+        let mut raw_token: HANDLE = std::ptr::null_mut();
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle that must not be closed,
+        // and `raw_token` is a valid out-pointer initialized on success.
+        #[expect(
+            unsafe_code,
+            reason = "reading current process user SID requires OpenProcessToken"
+        )]
+        let opened =
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut raw_token) };
+        if opened == 0 || raw_token.is_null() {
+            return Err(FsError::PermissionDenied);
+        }
+        let token = OwnedHandle(raw_token);
+
+        let mut needed: u32 = 0;
+        // SAFETY: probing required buffer size with a null pointer and length 0 is
+        // documented by GetTokenInformation; `token.0` is an open TOKEN_QUERY handle.
+        #[expect(
+            unsafe_code,
+            reason = "sizing TokenUser buffer requires GetTokenInformation"
+        )]
+        let probe_ok = unsafe {
+            GetTokenInformation(token.0, TokenUser, std::ptr::null_mut(), 0, &raw mut needed)
+        };
+        let probe_err = std::io::Error::last_os_error()
+            .raw_os_error()
+            .and_then(|raw| u32::try_from(raw).ok());
+        if probe_ok != 0 || probe_err != Some(ERROR_INSUFFICIENT_BUFFER) {
+            return Err(FsError::PermissionDenied);
+        }
+
+        let needed_usize = usize::try_from(needed).map_err(|_| FsError::PermissionDenied)?;
+        let min_token_user = std::mem::size_of::<TOKEN_USER>();
+        if needed_usize < min_token_user {
+            return Err(FsError::PermissionDenied);
+        }
+
+        let word_size = std::mem::size_of::<u64>();
+        let mut buf = vec![0u64; needed_usize.div_ceil(word_size)];
+        let buf_bytes = buf
+            .len()
+            .checked_mul(word_size)
+            .ok_or(FsError::PermissionDenied)?;
+        let buf_len_u32 = u32::try_from(buf_bytes).map_err(|_| FsError::PermissionDenied)?;
+        let mut written: u32 = 0;
+
+        // SAFETY: `buf` is 8-byte aligned (satisfying TOKEN_USER alignment), contains
+        // `buf_len_u32` writable bytes, and outlives the call and subsequent SID copy.
+        #[expect(
+            unsafe_code,
+            reason = "fetching current process TokenUser requires GetTokenInformation"
+        )]
+        let fetched = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                buf_len_u32,
+                &raw mut written,
+            )
+        };
+        let written_usize = usize::try_from(written).map_err(|_| FsError::PermissionDenied)?;
+        if fetched == 0 || written_usize < min_token_user || written_usize > buf_bytes {
+            return Err(FsError::PermissionDenied);
+        }
+
+        copy_sid_from_token_user(&buf, written_usize)
+    }
+
+    fn harden_private_dir_dacl(dir: &Path, user_sid: &mut OwnedSid) -> Result<(), FsError> {
+        let sid_len_usize = usize::try_from(user_sid.len).map_err(|_| FsError::PermissionDenied)?;
+        let min_acl_len = std::mem::size_of::<ACL>()
+            .checked_add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
+            .and_then(|n| n.checked_add(sid_len_usize))
+            .ok_or(FsError::PermissionDenied)?;
+        let word_size = std::mem::size_of::<u64>();
+        let acl_words = min_acl_len.div_ceil(word_size);
+        let acl_bytes = acl_words
+            .checked_mul(word_size)
+            .ok_or(FsError::PermissionDenied)?;
+        if acl_bytes > usize::from(u16::MAX) {
+            return Err(FsError::PermissionDenied);
+        }
+        let acl_len_u32 = u32::try_from(acl_bytes).map_err(|_| FsError::PermissionDenied)?;
+        let mut acl_buf = vec![0u64; acl_words];
+        let path_w = to_wide_nul(dir);
+
+        // SAFETY: `acl_buf` is 8-byte aligned (exceeding Win32's 4-byte ACL alignment
+        // requirement) and sized for one ACCESS_ALLOWED_ACE containing `user_sid`;
+        // `user_sid` holds a validated owned SID; `path_w` is NUL-terminated.
+        #[expect(
+            unsafe_code,
+            reason = "setting a protected user-SID-only DACL requires Win32 ACL APIs"
+        )]
+        let status = unsafe {
+            let acl_ptr: *mut ACL = acl_buf.as_mut_ptr().cast();
+            if InitializeAcl(acl_ptr, acl_len_u32, ACL_REVISION) == 0 {
+                return Err(FsError::PermissionDenied);
+            }
+            let ace_flags = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+            if AddAccessAllowedAceEx(
+                acl_ptr,
+                ACL_REVISION,
+                ace_flags,
+                FILE_ALL_ACCESS,
+                user_sid.as_psid(),
+            ) == 0
+            {
+                return Err(FsError::PermissionDenied);
+            }
+            SetNamedSecurityInfoW(
+                path_w.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                acl_ptr,
+                std::ptr::null(),
+            )
+        };
+
+        if status != ERROR_SUCCESS {
+            return Err(map_win32_error("harden private dir dacl", status));
+        }
+        Ok(())
+    }
+
+    enum AceVerdict {
+        EffectiveUserAllow,
+        InheritOnlyUserAllow,
+        BroadOrUnexpected,
+    }
+
+    /// # Safety
+    ///
+    /// `ace_ptr` must be a valid non-null pointer returned by `GetAce` on a
+    /// validated live ACL, and `user_psid` must point to a valid Win32 SID.
+    #[expect(
+        unsafe_code,
+        reason = "inspecting raw Win32 ACE headers, masks, and SIDs requires unsafe pointer access"
+    )]
+    unsafe fn check_ace_matches_user(
+        ace_ptr: *mut core::ffi::c_void,
+        user_psid: PSID,
+    ) -> Result<AceVerdict, FsError> {
+        let mask_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, Mask);
+        let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+        // SAFETY: caller guarantees `ace_ptr` comes from GetAce on a valid ACL.
+        let header = unsafe { std::ptr::read_unaligned(ace_ptr.cast::<ACE_HEADER>()) };
+        if header.AceType != ACCESS_ALLOWED_ACE_TYPE_U8 || header.AceFlags & INHERITED_ACE_U8 != 0 {
+            return Ok(AceVerdict::BroadOrUnexpected);
+        }
+
+        let ace_size = usize::from(header.AceSize);
+        let min_ace_size = sid_offset
+            .checked_add(MIN_SID_BYTES)
+            .ok_or(FsError::PermissionDenied)?;
+        if ace_size < min_ace_size {
+            return Err(FsError::PermissionDenied);
+        }
+
+        // SAFETY: `ace_size >= sid_offset + MIN_SID_BYTES`, so `Mask` (offset 4, 4 bytes)
+        // and the SID header (offset 8, >= 8 bytes) lie within this ACE. `EqualSid` is
+        // called only after confirming the full SID length fits within `ace_size`.
+        let (mask, sid_in_bounds, matches_user) = unsafe {
+            let ace_bytes = ace_ptr.cast::<u8>();
+            let ace_mask = std::ptr::read_unaligned(ace_bytes.add(mask_offset).cast::<u32>());
+            let ace_sid: PSID = ace_bytes.add(sid_offset).cast();
+            if IsValidSid(ace_sid) == 0 {
+                (ace_mask, false, false)
             } else {
-                let mut present = 0;
-                let mut defaulted = 0;
-                let mut dacl = std::ptr::null_mut();
-                let parsed = GetSecurityDescriptorDacl(
-                    sd,
-                    &raw mut present,
-                    &raw mut dacl,
-                    &raw mut defaulted,
-                );
-                (parsed, present, dacl)
+                let len_usize = usize::try_from(GetLengthSid(ace_sid)).unwrap_or(usize::MAX);
+                let in_bounds = len_usize >= MIN_SID_BYTES
+                    && sid_offset
+                        .checked_add(len_usize)
+                        .is_some_and(|end| end <= ace_size);
+                let equal = in_bounds && EqualSid(ace_sid, user_psid) != 0;
+                (ace_mask, in_bounds, equal)
             }
         };
 
-        if ok == 0 {
+        if !sid_in_bounds {
             return Err(FsError::PermissionDenied);
         }
-        if dacl_present == 0 || dacl_ptr.is_null() {
+        if !matches_user {
+            return Ok(AceVerdict::BroadOrUnexpected);
+        }
+        if header.AceFlags & INHERIT_ONLY_ACE_U8 == 0 && mask != 0 {
+            Ok(AceVerdict::EffectiveUserAllow)
+        } else {
+            Ok(AceVerdict::InheritOnlyUserAllow)
+        }
+    }
+
+    /// # Safety
+    ///
+    /// `dacl` must be a non-null ACL pointer referencing a live security
+    /// descriptor owned by the caller for the duration of this call.
+    #[expect(
+        unsafe_code,
+        reason = "validating and walking a Win32 DACL requires IsValidAcl/GetAclInformation/GetAce"
+    )]
+    unsafe fn validate_dacl_aces(
+        dacl: *mut ACL,
+        user_sid: &mut OwnedSid,
+    ) -> Result<WindowsAclStatus, FsError> {
+        let size_info_len = u32::try_from(std::mem::size_of::<ACL_SIZE_INFORMATION>())
+            .map_err(|_| FsError::PermissionDenied)?;
+        let mut size_info = ACL_SIZE_INFORMATION::default();
+
+        // SAFETY: caller guarantees `dacl` references a live security descriptor;
+        // `size_info` matches `size_info_len`.
+        let acl_ok = unsafe {
+            IsValidAcl(dacl) != 0
+                && GetAclInformation(
+                    dacl,
+                    (&raw mut size_info).cast(),
+                    size_info_len,
+                    AclSizeInformation,
+                ) != 0
+        };
+        if !acl_ok {
             return Err(FsError::PermissionDenied);
         }
-        Ok(())
+        if size_info.AceCount == 0 {
+            return Ok(WindowsAclStatus::UnprotectedOrBroad);
+        }
+
+        let user_psid = user_sid.as_psid();
+        let mut has_effective_user_ace = false;
+
+        for idx in 0..size_info.AceCount {
+            let mut ace_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+            // SAFETY: `dacl` passed IsValidAcl and `idx < size_info.AceCount`.
+            let got_ace = unsafe { GetAce(dacl, idx, &raw mut ace_ptr) };
+            if got_ace == 0 || ace_ptr.is_null() {
+                return Err(FsError::PermissionDenied);
+            }
+            // SAFETY: `ace_ptr` came from GetAce on a valid ACL and `user_psid` is valid.
+            match unsafe { check_ace_matches_user(ace_ptr, user_psid)? } {
+                AceVerdict::EffectiveUserAllow => has_effective_user_ace = true,
+                AceVerdict::InheritOnlyUserAllow => {}
+                AceVerdict::BroadOrUnexpected => return Ok(WindowsAclStatus::UnprotectedOrBroad),
+            }
+        }
+
+        if has_effective_user_ace {
+            Ok(WindowsAclStatus::ProtectedUserSidOnly)
+        } else {
+            Ok(WindowsAclStatus::UnprotectedOrBroad)
+        }
+    }
+
+    fn inspect_private_dir_acl_with_sid(
+        dir: &Path,
+        user_sid: &mut OwnedSid,
+    ) -> Result<WindowsAclStatus, FsError> {
+        let path_w = to_wide_nul(dir);
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+
+        // SAFETY: `path_w` is NUL-terminated and outlives the call; optional output
+        // pointers are explicitly null; returned `sd` is immediately owned by LocalAllocGuard.
+        #[expect(
+            unsafe_code,
+            reason = "reading a directory security descriptor requires GetNamedSecurityInfoW"
+        )]
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                path_w.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut sd,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(map_win32_error("inspect dir acl", status));
+        }
+        if sd.is_null() {
+            return Err(FsError::PermissionDenied);
+        }
+        let _sd_guard = LocalAllocGuard(sd);
+
+        let mut dacl_present = 0;
+        let mut dacl_defaulted = 0;
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut control: u16 = 0;
+        let mut revision: u32 = 0;
+
+        // SAFETY: `sd` is a valid security descriptor owned by `_sd_guard` for the
+        // entire call and any subsequent `validate_dacl_aces` inspection.
+        #[expect(
+            unsafe_code,
+            reason = "inspecting DACL presence and SE_DACL_PROTECTED requires Win32 SD getters"
+        )]
+        let parsed = unsafe {
+            GetSecurityDescriptorDacl(
+                sd,
+                &raw mut dacl_present,
+                &raw mut dacl,
+                &raw mut dacl_defaulted,
+            ) != 0
+                && GetSecurityDescriptorControl(sd, &raw mut control, &raw mut revision) != 0
+        };
+        if !parsed {
+            return Err(FsError::PermissionDenied);
+        }
+        if dacl_present == 0 || dacl.is_null() {
+            return Ok(WindowsAclStatus::MissingDacl);
+        }
+        if control & SE_DACL_PROTECTED == 0 {
+            return Ok(WindowsAclStatus::UnprotectedOrBroad);
+        }
+
+        // SAFETY: `sd` is a valid live security descriptor owned by `_sd_guard`,
+        // and `dacl` is a non-null ACL pointer inside `sd` with `dacl_present != 0`.
+        #[expect(
+            unsafe_code,
+            reason = "calling validate_dacl_aces on a live Win32 DACL pointer"
+        )]
+        unsafe {
+            validate_dacl_aces(dacl, user_sid)
+        }
+    }
+
+    pub(super) fn inspect_private_dir_acl(path: &Path) -> Result<WindowsAclStatus, FsError> {
+        check_dir_not_reparse(path, "inspect dir acl")?;
+        let mut user_sid = current_process_user_sid()?;
+        inspect_private_dir_acl_with_sid(path, &mut user_sid)
     }
 
     impl SafeFs for OsFs {
@@ -990,9 +1449,20 @@ mod imp {
                     }
                     target
                 }
-                None => PathBuf::from(root.as_str()),
+                None => {
+                    let root_path = PathBuf::from(root.as_str());
+                    check_dir_not_reparse(&root_path, "ensure private dir")?;
+                    root_path
+                }
             };
-            verify_dacl_present(&dir_path)
+            let mut user_sid = current_process_user_sid()?;
+            harden_private_dir_dacl(&dir_path, &mut user_sid)?;
+            match inspect_private_dir_acl_with_sid(&dir_path, &mut user_sid)? {
+                WindowsAclStatus::ProtectedUserSidOnly => Ok(()),
+                WindowsAclStatus::UnprotectedOrBroad
+                | WindowsAclStatus::MissingDacl
+                | WindowsAclStatus::Unsupported => Err(FsError::PermissionDenied),
+            }
         }
 
         fn try_lock_exclusive(

@@ -8,7 +8,7 @@ pub mod scheduler;
 pub mod test_util;
 
 pub use bak_core::VERSION;
-pub use fs::OsFs;
+pub use fs::{OsFs, WindowsAclStatus, inspect_private_dir_acl};
 pub use paths::{AuthoredEntry, EnvPaths, walk_authored};
 pub use scheduler::{LaunchdScheduler, NativeScheduler, SystemdUserScheduler, TaskScheduler};
 
