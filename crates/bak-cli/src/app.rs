@@ -144,7 +144,7 @@ impl AppContext {
         }
         #[cfg(windows)]
         {
-            "user-sid-dacl".to_owned()
+            "dacl-present-unverified".to_owned()
         }
         #[cfg(not(any(unix, windows)))]
         {

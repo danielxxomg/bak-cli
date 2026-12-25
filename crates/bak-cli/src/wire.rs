@@ -154,6 +154,20 @@ impl CliError {
         Self::new(ErrorCode::ValidationError, message, false, None)
     }
 
+    /// Creates a `VALIDATION_ERROR` (exit `2`) with an actionable remediation hint.
+    #[must_use]
+    pub(crate) fn validation_with_hint(
+        message: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
+        Self::new(
+            ErrorCode::ValidationError,
+            message,
+            false,
+            Some(hint.into()),
+        )
+    }
+
     /// Creates a `CREDENTIAL_POLICY_BLOCKED` error (exit `4`).
     #[must_use]
     pub(crate) fn credential_blocked(message: impl Into<String>, hint: Option<String>) -> Self {
@@ -245,9 +259,18 @@ impl From<bak_cas::CasError> for CliError {
                 true,
                 Some("retry after the active snapshot operation completes".to_owned()),
             ),
-            bak_cas::CasError::SnapshotNotFound | bak_cas::CasError::NoPreRestoreSnapshot => {
-                Self::new(ErrorCode::EnvMissing, err.to_string(), false, None)
-            }
+            bak_cas::CasError::SnapshotNotFound => Self::new(
+                ErrorCode::EnvMissing,
+                err.to_string(),
+                false,
+                Some("run `bak list` to view available snapshot IDs".to_owned()),
+            ),
+            bak_cas::CasError::NoPreRestoreSnapshot => Self::new(
+                ErrorCode::EnvMissing,
+                err.to_string(),
+                false,
+                Some("run `bak restore` first to create a pre-restore safety snapshot".to_owned()),
+            ),
             bak_cas::CasError::IntegrityMismatch { .. }
             | bak_cas::CasError::BlobTooLarge { .. }
             | bak_cas::CasError::Decompression { .. }
@@ -286,9 +309,13 @@ impl From<CoreError> for CliError {
                 Self::token_expired(err.to_string())
             }
             CoreError::Restore(RestoreError::ExcludedTarget)
-            | CoreError::Import(ImportError::AlwaysExcludedEntry) => {
-                Self::credential_blocked(err.to_string(), None)
-            }
+            | CoreError::Import(ImportError::AlwaysExcludedEntry) => Self::credential_blocked(
+                err.to_string(),
+                Some(
+                    "tier-0 sensitive paths are always excluded and cannot be restored or imported"
+                        .to_owned(),
+                ),
+            ),
             CoreError::Export(ExportError::CredentialsNotConfirmed) => Self::credential_blocked(
                 err.to_string(),
                 Some(
@@ -307,7 +334,13 @@ impl From<CoreError> for CliError {
             ),
             CoreError::Fs(fs) => map_fs_error(&fs),
             CoreError::Scheduler(SchedulerError::Unsupported | SchedulerError::Backend { .. }) => {
-                Self::env_missing(err.to_string(), None)
+                Self::env_missing(
+                    err.to_string(),
+                    Some(
+                        "verify the native OS scheduler service is available for this user session"
+                            .to_owned(),
+                    ),
+                )
             }
             CoreError::Scheduler(SchedulerError::InvalidExecutablePath) => {
                 Self::validation(err.to_string())
@@ -454,7 +487,7 @@ pub(crate) struct SecurityWire {
     pub(crate) include_credentials: bool,
     /// RFC 3339 UTC timestamp when opt-in was enabled (non-null iff enabled).
     pub(crate) include_credentials_enabled_at: Option<String>,
-    /// POSIX octal mode (e.g. `0700`), `user-sid-dacl`, or `unknown`.
+    /// POSIX octal mode (e.g. `0700`), `user-sid-dacl`, `dacl-present-unverified`, or `unknown`.
     pub(crate) store_mode: String,
 }
 
@@ -773,6 +806,8 @@ pub(crate) struct HookInfoData {
 pub(crate) struct HookSnippetWire {
     /// Agent identifier.
     pub(crate) agent: &'static str,
+    /// Canonical relative target config path where the snippet belongs.
+    pub(crate) target_path: &'static str,
     /// Ready-to-use JSON snippet for the agent's hook config.
     pub(crate) snippet: String,
 }

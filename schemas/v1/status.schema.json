@@ -147,9 +147,9 @@
           ]
         },
         "store_mode": {
-          "description": "POSIX octal mode (e.g. 0700) or Windows user-sid-dacl.",
+          "description": "POSIX octal mode (e.g. 0700), Windows user-sid-dacl, or dacl-present-unverified (presence-only check until full SID DACL verification).",
           "type": "string",
-          "pattern": "^(0[0-7]{3}|user-sid-dacl|unknown)$"
+          "pattern": "^(0[0-7]{3}|user-sid-dacl|dacl-present-unverified|unknown)$"
         }
       },
       "if": {

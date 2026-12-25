@@ -1,6 +1,6 @@
 //! Synchronous application handlers shared by CLI commands and `bak-mcp`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{self, IsTerminal, Read};
 use std::path::Path;
 
@@ -71,27 +71,28 @@ pub(crate) fn run_status(ctx: &AppContext) -> Result<CommandOutput<StatusData>, 
         None => None,
     };
 
-    let (state, drifted_count, last_snapshot) = if let Some(ref manifest) = latest_manifest {
-        let collected = collect_authored_entries(ctx, &config, None)?;
-        let drifts = count_drifted_entries(&config, manifest, &collected.entries);
-        let dedup_bytes = manifest.entries.iter().map(|e| e.size).sum();
-        let last = LastSnapshotWire {
-            id: manifest.snapshot_id.as_str().to_owned(),
-            created_at: format_rfc3339_utc(manifest.created_at_unix)?,
-            reason: manifest.reason.into(),
-            file_count: manifest.entries.len() as u64,
-            dedup_bytes,
-            contains_credentials: manifest.contains_credentials,
-        };
-        let state = if drifts > 0 {
-            WireStatusState::Drifted
+    let (state, drifted_count, last_snapshot) =
+        if let (Some(store), Some(ref manifest)) = (store_opt.as_ref(), latest_manifest) {
+            let collected = collect_authored_entries(ctx, &config, None)?;
+            let drifts = count_drifted_entries(&config, manifest, &collected.entries);
+            let dedup_bytes = compute_manifest_dedup_bytes(ctx, store, manifest);
+            let last = LastSnapshotWire {
+                id: manifest.snapshot_id.as_str().to_owned(),
+                created_at: format_rfc3339_utc(manifest.created_at_unix)?,
+                reason: manifest.reason.into(),
+                file_count: manifest.entries.len() as u64,
+                dedup_bytes,
+                contains_credentials: manifest.contains_credentials,
+            };
+            let state = if drifts > 0 {
+                WireStatusState::Drifted
+            } else {
+                WireStatusState::Clean
+            };
+            (state, drifts as u64, Some(last))
         } else {
-            WireStatusState::Clean
+            (WireStatusState::Uninitialized, 0, None)
         };
-        (state, drifts as u64, Some(last))
-    } else {
-        (WireStatusState::Uninitialized, 0, None)
-    };
 
     let scheduler = inspect_scheduler_wire(ctx, &mut warnings);
     let security = SecurityWire {
@@ -184,22 +185,23 @@ fn build_snap_output(
     }
 
     let (snapshot_id, contains_credentials) = if let Some(ref id) = outcome.snapshot_id {
-        let has_creds = if outcome.created {
-            store
-                .get_manifest(&ctx.fs, id)
-                .is_ok_and(|m| m.contains_credentials)
-        } else {
-            false
-        };
+        let has_creds = store
+            .get_manifest(&ctx.fs, id)
+            .is_ok_and(|m| m.contains_credentials);
         (Some(id.as_str().to_owned()), has_creds)
     } else {
         let latest = store
             .list_manifests(&ctx.fs, 1, None)?
             .manifests
             .into_iter()
-            .next()
-            .map(|m| m.snapshot_id.as_str().to_owned());
-        (latest, false)
+            .next();
+        match latest {
+            Some(m) => (
+                Some(m.snapshot_id.as_str().to_owned()),
+                m.contains_credentials,
+            ),
+            None => (None, false),
+        }
     };
 
     let skipped_count = outcome
@@ -277,7 +279,7 @@ pub(crate) fn run_list(
                     snapshots,
                 }));
             }
-            let dedup_bytes = manifest.entries.iter().map(|e| e.size).sum();
+            let dedup_bytes = compute_manifest_dedup_bytes(ctx, &store, &manifest);
             snapshots.push(SnapshotSummaryWire {
                 id: manifest.snapshot_id.as_str().to_owned(),
                 created_at: format_rfc3339_utc(manifest.created_at_unix)?,
@@ -557,7 +559,10 @@ pub(crate) fn run_undo(
             .map_err(|err| CliError::validation(format!("undo snapshot id: {err}")))?
     } else {
         find_latest_pre_restore_id(&store, ctx.fs)?.ok_or_else(|| {
-            CliError::env_missing("undo: no pre-restore safety snapshot found", None)
+            CliError::env_missing(
+                "undo: no pre-restore safety snapshot found",
+                Some("run `bak restore` first to create a pre-restore safety snapshot".to_owned()),
+            )
         })?
     };
 
@@ -596,8 +601,16 @@ pub(crate) fn run_export(
     }
     validate_export_policy(&config, args)?;
 
-    let store = ctx.ensure_store()?;
     let now_unix = AppContext::now_unix();
+    let scanner = LightweightScanner::new();
+    let include_creds = args.include_credentials && args.confirm_credentials;
+
+    if args.dry_run {
+        let prepared = prepare_export_dry_run(ctx, &config, now_unix, &scanner)?;
+        return finish_export_dry_run(args, &prepared, include_creds);
+    }
+
+    let store = ctx.ensure_store()?;
     let collected = collect_authored_entries(ctx, &config, None)?;
     let created_id = if collected.entries.is_empty() {
         None
@@ -637,9 +650,200 @@ pub(crate) fn run_export(
                 )
             })?,
     };
+    let prepared = load_export_from_manifest(ctx, &store, &manifest, &scanner)?;
 
-    let scanner = LightweightScanner::new();
-    let mut export_entries = Vec::with_capacity(manifest.entries.len());
+    if args.plain_dir {
+        let proof = CleanScanProof::from_zero_hits(prepared.scan_hit_count)
+            .map_err(|err| CliError::from(bak_core::CoreError::Export(err)))?;
+        let plan =
+            ExportPlan::new_excluding_credentials(prepared.snapshot_id.clone(), prepared.entries);
+        let skipped = plan.skipped_credentials().len() as u64;
+        std::fs::create_dir_all(&args.out).map_err(|err| {
+            CliError::new(
+                ErrorCode::IoError,
+                format!(
+                    "export plain dir: create output directory failed ({:?})",
+                    err.kind()
+                ),
+                false,
+                None,
+            )
+        })?;
+        let out_root = OsFs::verify_root(&args.out)?;
+        let entry_count = export_plain_dir(&store, &ctx.fs, &out_root, plan, proof)? as u64;
+        return Ok(CommandOutput::new(ExportData {
+            mode: "plain-dir",
+            snapshot_id: prepared.snapshot_id.as_str().to_owned(),
+            dry_run: false,
+            entry_count,
+            plaintext_bytes: prepared.total_bytes,
+            ciphertext_bytes: None,
+            contains_credentials: false,
+            skipped_credential_count: skipped,
+        }));
+    }
+
+    let spec = read_encryption_spec(args)?;
+    let base_plan = ExportPlan::new_excluding_credentials(
+        prepared.snapshot_id.clone(),
+        prepared.entries.clone(),
+    );
+    let (out_root, out_rel) = verify_file_location(&args.out, true)?;
+    let cipher = AgeCipher::new();
+    let meta = if include_creds {
+        let ack = CredentialExportAck::from_explicit_flags(
+            args.include_credentials,
+            args.confirm_credentials,
+        )
+        .map_err(|err| CliError::from(bak_core::CoreError::Export(err)))?;
+        let sealed = base_plan
+            .include_credentials(ack, prepared.entries)
+            .seal_with(spec);
+        export_encrypted_bundle(
+            &store,
+            &ctx.fs,
+            &out_root,
+            &out_rel,
+            sealed,
+            &cipher,
+            now_unix,
+            DEFAULT_MAX_BUNDLE_BYTES,
+        )?
+    } else {
+        let sealed = base_plan.seal_with(spec);
+        export_encrypted_bundle(
+            &store,
+            &ctx.fs,
+            &out_root,
+            &out_rel,
+            sealed,
+            &cipher,
+            now_unix,
+            DEFAULT_MAX_BUNDLE_BYTES,
+        )?
+    };
+
+    let mut warnings = Vec::new();
+    if meta.contains_credentials {
+        warnings.push("exported bundle contains credentials (encrypted with age)".to_owned());
+    }
+
+    Ok(CommandOutput::with_warnings(
+        ExportData {
+            mode: "age",
+            snapshot_id: prepared.snapshot_id.as_str().to_owned(),
+            dry_run: false,
+            entry_count: meta.entry_count as u64,
+            plaintext_bytes: prepared.total_bytes,
+            ciphertext_bytes: Some(meta.ciphertext_bytes),
+            contains_credentials: meta.contains_credentials,
+            skipped_credential_count: meta.skipped_credentials.len() as u64,
+        },
+        warnings,
+    ))
+}
+
+struct PreparedExport {
+    snapshot_id: SnapshotId,
+    entries: Vec<ExportEntry>,
+    scan_hit_count: usize,
+    total_bytes: u64,
+}
+
+fn prepare_export_dry_run(
+    ctx: &AppContext,
+    config: &AppConfig,
+    now_unix: i64,
+    scanner: &LightweightScanner,
+) -> Result<PreparedExport, CliError> {
+    let store_opt = ctx.open_store_readonly()?;
+    let latest_manifest = match store_opt.as_ref() {
+        Some(store) => store
+            .list_manifests(&ctx.fs, 1, None)?
+            .manifests
+            .into_iter()
+            .next(),
+        None => None,
+    };
+    let collected = collect_authored_entries(ctx, config, None)?;
+    if !collected.entries.is_empty() {
+        let mut entries = Vec::with_capacity(collected.entries.len());
+        let mut scan_hit_count = 0usize;
+        let mut total_bytes = 0u64;
+        let mut fp_items = Vec::with_capacity(collected.entries.len());
+
+        for entry in collected.entries {
+            let sensitivity = scanner.scan_entry(&entry.canonical_path, entry.bytes.as_deref());
+            if !matches!(sensitivity, SensitivityClass::Clean) {
+                scan_hit_count += 1;
+            }
+            let (size, digest) = match &entry.kind {
+                EntryKind::Regular => {
+                    let raw = entry.bytes.as_deref().unwrap_or(&[]);
+                    total_bytes = total_bytes.saturating_add(raw.len() as u64);
+                    (raw.len() as u64, Some(sha256_bytes(raw)))
+                }
+                EntryKind::Symlink { target } => (target.len() as u64, None),
+            };
+            fp_items.push((
+                entry.canonical_path.case_fold_key(),
+                entry.kind.clone(),
+                digest,
+            ));
+            entries.push(ExportEntry {
+                path: entry.canonical_path,
+                meta: EntryMeta {
+                    size,
+                    mode: entry.mode,
+                    mtime_unix: entry.mtime_unix,
+                    kind: entry.kind,
+                    digest,
+                },
+                sensitivity,
+            });
+        }
+
+        let live_fp = compute_live_fingerprint(&fp_items);
+        let snapshot_id = if let Some(ref manifest) = latest_manifest {
+            let snap_fp_items: Vec<(CaseFoldKey, EntryKind, Option<BlobDigest>)> = manifest
+                .entries
+                .iter()
+                .map(|e| (e.path.case_fold_key(), e.to_entry_kind(), e.digest))
+                .collect();
+            if compute_live_fingerprint(&snap_fp_items) == live_fp {
+                manifest.snapshot_id.clone()
+            } else {
+                bak_cas::compute_snapshot_id(now_unix, live_fp.as_bytes())?
+            }
+        } else {
+            bak_cas::compute_snapshot_id(now_unix, live_fp.as_bytes())?
+        };
+
+        return Ok(PreparedExport {
+            snapshot_id,
+            entries,
+            scan_hit_count,
+            total_bytes,
+        });
+    }
+
+    if let (Some(store), Some(manifest)) = (store_opt.as_ref(), latest_manifest.as_ref()) {
+        return load_export_from_manifest(ctx, store, manifest, scanner);
+    }
+
+    Err(CliError::env_missing(
+        "export: no snapshot available to export",
+        Some("run `bak snap` after adding agent configs".to_owned()),
+    ))
+}
+
+fn load_export_from_manifest(
+    ctx: &AppContext,
+    store: &FlatCasStore,
+    manifest: &bak_cas::StoredManifest,
+    scanner: &LightweightScanner,
+) -> Result<PreparedExport, CliError> {
+    let mut entries = Vec::with_capacity(manifest.entries.len());
     let mut scan_hit_count = 0usize;
     let mut total_bytes = 0u64;
 
@@ -664,7 +868,7 @@ pub(crate) fn run_export(
         if !matches!(sensitivity, SensitivityClass::Clean) {
             scan_hit_count += 1;
         }
-        export_entries.push(ExportEntry {
+        entries.push(ExportEntry {
             path: entry.path.clone(),
             meta: EntryMeta {
                 size: entry.size,
@@ -677,36 +881,34 @@ pub(crate) fn run_export(
         });
     }
 
-    let include_creds = args.include_credentials && args.confirm_credentials;
+    Ok(PreparedExport {
+        snapshot_id: manifest.snapshot_id.clone(),
+        entries,
+        scan_hit_count,
+        total_bytes,
+    })
+}
+
+fn finish_export_dry_run(
+    args: &ExportArgs,
+    prepared: &PreparedExport,
+    include_creds: bool,
+) -> Result<CommandOutput<ExportData>, CliError> {
     if args.plain_dir {
-        let proof = CleanScanProof::from_zero_hits(scan_hit_count)
+        let proof = CleanScanProof::from_zero_hits(prepared.scan_hit_count)
             .map_err(|err| CliError::from(bak_core::CoreError::Export(err)))?;
-        let plan =
-            ExportPlan::new_excluding_credentials(manifest.snapshot_id.clone(), export_entries);
+        let plan = ExportPlan::new_excluding_credentials(
+            prepared.snapshot_id.clone(),
+            prepared.entries.clone(),
+        );
         let skipped = plan.skipped_credentials().len() as u64;
-        let entry_count = if args.dry_run {
-            plan.into_plain_dir_plan(proof).len() as u64
-        } else {
-            std::fs::create_dir_all(&args.out).map_err(|err| {
-                CliError::new(
-                    ErrorCode::IoError,
-                    format!(
-                        "export plain dir: create output directory failed ({:?})",
-                        err.kind()
-                    ),
-                    false,
-                    None,
-                )
-            })?;
-            let out_root = OsFs::verify_root(&args.out)?;
-            export_plain_dir(&store, &ctx.fs, &out_root, plan, proof)? as u64
-        };
+        let entry_count = plan.into_plain_dir_plan(proof).len() as u64;
         return Ok(CommandOutput::new(ExportData {
             mode: "plain-dir",
-            snapshot_id: manifest.snapshot_id.as_str().to_owned(),
-            dry_run: args.dry_run,
+            snapshot_id: prepared.snapshot_id.as_str().to_owned(),
+            dry_run: true,
             entry_count,
-            plaintext_bytes: total_bytes,
+            plaintext_bytes: prepared.total_bytes,
             ciphertext_bytes: None,
             contains_credentials: false,
             skipped_credential_count: skipped,
@@ -714,87 +916,39 @@ pub(crate) fn run_export(
     }
 
     let spec = read_encryption_spec(args)?;
-    let base_plan =
-        ExportPlan::new_excluding_credentials(manifest.snapshot_id.clone(), export_entries.clone());
-
-    let (entry_count, ciphertext_bytes, contains_credentials, skipped_count) = if args.dry_run {
-        let sealed_meta = if include_creds {
-            let ack = CredentialExportAck::from_explicit_flags(
-                args.include_credentials,
-                args.confirm_credentials,
-            )
-            .map_err(|err| CliError::from(bak_core::CoreError::Export(err)))?;
-            base_plan
-                .include_credentials(ack, export_entries)
-                .seal_with(spec)
-                .into_sealed_payload()
-        } else {
-            base_plan.seal_with(spec).into_sealed_payload()
-        };
-        (
-            sealed_meta.entries.len() as u64,
-            None,
-            sealed_meta.contains_credentials,
-            sealed_meta.skipped_credentials.len() as u64,
+    let base_plan = ExportPlan::new_excluding_credentials(
+        prepared.snapshot_id.clone(),
+        prepared.entries.clone(),
+    );
+    let sealed_meta = if include_creds {
+        let ack = CredentialExportAck::from_explicit_flags(
+            args.include_credentials,
+            args.confirm_credentials,
         )
+        .map_err(|err| CliError::from(bak_core::CoreError::Export(err)))?;
+        base_plan
+            .include_credentials(ack, prepared.entries.clone())
+            .seal_with(spec)
+            .into_sealed_payload()
     } else {
-        let (out_root, out_rel) = verify_file_location(&args.out, true)?;
-        let cipher = AgeCipher::new();
-        let meta = if include_creds {
-            let ack = CredentialExportAck::from_explicit_flags(
-                args.include_credentials,
-                args.confirm_credentials,
-            )
-            .map_err(|err| CliError::from(bak_core::CoreError::Export(err)))?;
-            let sealed = base_plan
-                .include_credentials(ack, export_entries)
-                .seal_with(spec);
-            export_encrypted_bundle(
-                &store,
-                &ctx.fs,
-                &out_root,
-                &out_rel,
-                sealed,
-                &cipher,
-                now_unix,
-                DEFAULT_MAX_BUNDLE_BYTES,
-            )?
-        } else {
-            let sealed = base_plan.seal_with(spec);
-            export_encrypted_bundle(
-                &store,
-                &ctx.fs,
-                &out_root,
-                &out_rel,
-                sealed,
-                &cipher,
-                now_unix,
-                DEFAULT_MAX_BUNDLE_BYTES,
-            )?
-        };
-        (
-            meta.entry_count as u64,
-            Some(meta.ciphertext_bytes),
-            meta.contains_credentials,
-            meta.skipped_credentials.len() as u64,
-        )
+        base_plan.seal_with(spec).into_sealed_payload()
     };
 
     let mut warnings = Vec::new();
-    if contains_credentials {
+    if sealed_meta.contains_credentials {
         warnings.push("exported bundle contains credentials (encrypted with age)".to_owned());
     }
 
     Ok(CommandOutput::with_warnings(
         ExportData {
             mode: "age",
-            snapshot_id: manifest.snapshot_id.as_str().to_owned(),
-            dry_run: args.dry_run,
-            entry_count,
-            plaintext_bytes: total_bytes,
-            ciphertext_bytes,
-            contains_credentials,
-            skipped_credential_count: skipped_count,
+            snapshot_id: prepared.snapshot_id.as_str().to_owned(),
+            dry_run: true,
+            entry_count: sealed_meta.entries.len() as u64,
+            plaintext_bytes: prepared.total_bytes,
+            ciphertext_bytes: None,
+            contains_credentials: sealed_meta.contains_credentials,
+            skipped_credential_count: sealed_meta.skipped_credentials.len() as u64,
         },
         warnings,
     ))
@@ -978,8 +1132,10 @@ pub(crate) fn run_import(
     let (_, targets) = confirmed.into_apply_targets();
     let payloads: Vec<Option<Zeroizing<Vec<u8>>>> =
         imported.entries.into_iter().map(|e| e.payload).collect();
-    apply_targets_with_rollback(ctx, &store, &targets, &payloads, &rollback)?;
+    let (applied_count, skipped_symlink_warnings) =
+        apply_targets_with_rollback(ctx, &store, &targets, &payloads, &rollback)?;
     consume_pending_token(&store, ctx.fs, provided, now_unix)?;
+    warnings.extend(skipped_symlink_warnings);
 
     Ok(CommandOutput::with_warnings(
         RestoreData {
@@ -988,7 +1144,7 @@ pub(crate) fn run_import(
             confirm_token: None,
             expires_at: None,
             safety_snapshot_id: Some(safety_id.as_str().to_owned()),
-            restored_count: targets.len() as u64,
+            restored_count: applied_count as u64,
             skipped_credential_count: imported.skipped_credentials.len() as u64,
             files: preview_files,
             warnings: warnings.clone(),
@@ -1032,33 +1188,14 @@ pub(crate) fn run_doctor(ctx: &AppContext) -> CommandOutput<DoctorData> {
     };
 
     let mode = ctx.store_mode();
-    let store_check = if !ctx.paths.store_dir.exists() {
-        DoctorCheckWire {
-            id: "store-permissions".to_owned(),
-            status: WireCheckStatus::Skip,
-            message: "snapshot store has not been initialized yet".to_owned(),
-            hint: Some("run `bak snap` to create the private snapshot store".to_owned()),
-        }
-    } else if mode == "0700" || mode == "user-sid-dacl" {
-        DoctorCheckWire {
-            id: "store-permissions".to_owned(),
-            status: WireCheckStatus::Pass,
-            message: format!("snapshot store directory permissions are restricted ({mode})"),
-            hint: None,
-        }
-    } else {
-        let msg = format!("snapshot store directory mode is {mode} (expected 0700)");
-        warnings.push(msg.clone());
-        DoctorCheckWire {
-            id: "store-permissions".to_owned(),
-            status: WireCheckStatus::Warn,
-            message: msg,
-            hint: Some("run `chmod 700` on the snapshot store directory".to_owned()),
-        }
-    };
+    let store_check =
+        build_store_permissions_check(ctx.paths.store_dir.exists(), &mode, &mut warnings);
     checks.push(store_check);
 
     let sched = inspect_scheduler_wire(ctx, &mut warnings);
+    let sched_disabled = warnings
+        .iter()
+        .any(|w| w == "scheduler is installed but disabled");
     checks.push(if !sched.installed {
         DoctorCheckWire {
             id: "scheduler-heartbeat".to_owned(),
@@ -1066,6 +1203,16 @@ pub(crate) fn run_doctor(ctx: &AppContext) -> CommandOutput<DoctorData> {
             message: "native background scheduler is not installed".to_owned(),
             hint: Some(
                 "run `bak schedule install --interval 15m` to enable automatic snapshots"
+                    .to_owned(),
+            ),
+        }
+    } else if sched_disabled {
+        DoctorCheckWire {
+            id: "scheduler-heartbeat".to_owned(),
+            status: WireCheckStatus::Warn,
+            message: "native scheduler is installed but disabled".to_owned(),
+            hint: Some(
+                "run `bak schedule install` or enable the scheduler unit to resume automatic snapshots"
                     .to_owned(),
             ),
         }
@@ -1210,7 +1357,7 @@ pub(crate) fn run_schedule(
                         "schedule install: resolve current executable failed ({:?})",
                         err.kind()
                     ),
-                    None,
+                    Some("invoke `bak` from a stable installed path and retry".to_owned()),
                 )
             })?;
             let exe_str = exe_path.to_str().ok_or_else(|| {
@@ -1501,25 +1648,33 @@ fn hook_error_response(fail_closed: bool, message: &str) -> (HookDecision, u8) {
 
 fn build_hook_snippet(agent: HookAgentArg) -> HookSnippetWire {
     let id = hook_agent_id(agent);
-    let snippet = match agent {
-        HookAgentArg::Claude => {
+    let (target_path, snippet) = match agent {
+        HookAgentArg::Claude => (
+            ".claude/settings.json",
             r#"{"hooks":{"PreToolUse":[{"matcher":"Write|Edit|MultiEdit|Bash","hooks":[{"type":"command","command":"bak hook pre-edit --agent claude"}]}]}}"#
-                .to_owned()
-        }
-        HookAgentArg::Opencode => {
+                .to_owned(),
+        ),
+        HookAgentArg::Opencode => (
+            ".config/opencode/opencode.json",
             r#"{"plugin":"bak-hook","event":"tool.execute.before","command":"bak hook pre-edit --agent opencode"}"#
-                .to_owned()
-        }
-        HookAgentArg::Codex => {
+                .to_owned(),
+        ),
+        HookAgentArg::Codex => (
+            ".codex/hooks.json",
             r#"{"hooks":{"PreToolUse":[{"matcher":"apply_patch|shell","hooks":[{"type":"command","command":"bak hook pre-edit --agent codex"}]}]}}"#
-                .to_owned()
-        }
-        HookAgentArg::Gemini => {
+                .to_owned(),
+        ),
+        HookAgentArg::Gemini => (
+            ".gemini/settings.json",
             r#"{"hooks":{"BeforeTool":[{"matcher":"write_file|replace|run_shell_command","hooks":[{"type":"command","command":"bak hook pre-edit --agent gemini"}]}]}}"#
-                .to_owned()
-        }
+                .to_owned(),
+        ),
     };
-    HookSnippetWire { agent: id, snippet }
+    HookSnippetWire {
+        agent: id,
+        target_path,
+        snippet,
+    }
 }
 
 const fn hook_agent_id(agent: HookAgentArg) -> &'static str {
@@ -1549,16 +1704,18 @@ fn validate_export_policy(config: &AppConfig, args: &ExportArgs) -> Result<(), C
             ));
         }
         if args.recipient.is_some() || args.passphrase_stdin {
-            return Err(CliError::validation(
+            return Err(CliError::validation_with_hint(
                 "export: --plain-dir cannot be combined with encryption flags",
+                "remove --plain-dir to encrypt, or remove --recipient/--passphrase-stdin for a clean plain-dir export",
             ));
         }
         return Ok(());
     }
 
     if args.recipient.is_some() && args.passphrase_stdin {
-        return Err(CliError::validation(
+        return Err(CliError::validation_with_hint(
             "export: specify only one of --recipient or --passphrase-stdin",
+            "pass either --recipient <age1pq1...> or --passphrase-stdin, not both",
         ));
     }
     if args.recipient.is_none() && !args.passphrase_stdin {
@@ -1598,8 +1755,9 @@ fn read_encryption_spec(args: &ExportArgs) -> Result<EncryptionSpec, CliError> {
 
 fn read_decryption_spec(args: &ImportArgs) -> Result<DecryptionSpec, CliError> {
     if args.identity.is_some() && args.passphrase_stdin {
-        return Err(CliError::validation(
+        return Err(CliError::validation_with_hint(
             "import: specify only one of --identity or --passphrase-stdin",
+            "pass either --identity <file> or --passphrase-stdin, not both",
         ));
     }
     if let Some(ref identity_path) = args.identity {
@@ -1611,8 +1769,9 @@ fn read_decryption_spec(args: &ImportArgs) -> Result<DecryptionSpec, CliError> {
         let pass = read_passphrase_stdin()?;
         return Ok(DecryptionSpec::Passphrase(pass));
     }
-    Err(CliError::validation(
+    Err(CliError::validation_with_hint(
         "import: specify --identity <file> or --passphrase-stdin",
+        "pass --identity <age-secret-key-file> or --passphrase-stdin to decrypt the bundle",
     ))
 }
 
@@ -2109,22 +2268,49 @@ fn apply_targets_with_rollback(
             EntryKind::Symlink { target: link } => write_live_symlink(ctx, &target.path, link),
         };
         if let Err(write_err) = res {
+            let mut rollback_errors = Vec::new();
             for &prev_idx in touched.iter().rev() {
-                match &rollback[prev_idx] {
-                    RollbackEntry::Remove(path) => {
-                        let _ = remove_live_entry(ctx, path);
-                    }
-                    RollbackEntry::Regular { path, digest, mode } => {
-                        if let Ok(raw) = store.get_blob_verified(&ctx.fs, digest) {
-                            let _ = write_live_regular(ctx, path, &raw, *mode);
-                        }
-                    }
+                let rb_res = match &rollback[prev_idx] {
+                    RollbackEntry::Remove(path) => remove_live_entry(ctx, path),
+                    RollbackEntry::Regular { path, digest, mode } => store
+                        .get_blob_verified(&ctx.fs, digest)
+                        .map_err(CliError::from)
+                        .and_then(|raw| {
+                            let raw = Zeroizing::new(raw);
+                            write_live_regular(ctx, path, &raw, *mode)
+                        }),
                     RollbackEntry::Symlink { path, target: link } => {
-                        let _ = write_live_symlink(ctx, path, link);
+                        write_live_symlink(ctx, path, link)
                     }
+                };
+                if let Err(rb_err) = rb_res {
+                    rollback_errors.push(rb_err.message);
                 }
             }
-            return Err(write_err);
+            if rollback_errors.is_empty() {
+                return Err(CliError::new(
+                    ErrorCode::IoError,
+                    format!(
+                        "apply restore: write failed and touched files were rolled back: {}",
+                        write_err.message
+                    ),
+                    false,
+                    None,
+                ));
+            }
+            return Err(CliError::new(
+                ErrorCode::IoError,
+                format!(
+                    "apply restore: write failed ({}) and rollback failed ({})",
+                    write_err.message,
+                    rollback_errors.join("; ")
+                ),
+                false,
+                Some(
+                    "inspect affected files and restore from the pre-restore safety snapshot"
+                        .to_owned(),
+                ),
+            ));
         }
         touched.push(idx);
         applied_count += 1;
@@ -2356,6 +2542,74 @@ fn count_drifted_entries(
     drifted
 }
 
+fn compute_manifest_dedup_bytes(
+    ctx: &AppContext,
+    store: &FlatCasStore,
+    manifest: &bak_cas::StoredManifest,
+) -> u64 {
+    let mut seen = HashSet::new();
+    let mut total = 0u64;
+    for entry in &manifest.entries {
+        let Some(digest) = entry.digest else {
+            continue;
+        };
+        if !seen.insert(digest) {
+            continue;
+        }
+        let hex = digest.to_hex();
+        let rel_str = format!("blobs/sha256/{}/{hex}.gz", &hex[..2]);
+        if let Ok(rel) = CanonicalRelPath::parse(&rel_str)
+            && let Ok(meta) = ctx.fs.metadata(store.root(), &rel)
+        {
+            total = total.saturating_add(meta.size);
+        }
+    }
+    total
+}
+
+fn build_store_permissions_check(
+    exists: bool,
+    mode: &str,
+    warnings: &mut Vec<String>,
+) -> DoctorCheckWire {
+    if !exists {
+        DoctorCheckWire {
+            id: "store-permissions".to_owned(),
+            status: WireCheckStatus::Skip,
+            message: "snapshot store has not been initialized yet".to_owned(),
+            hint: Some("run `bak snap` to create the private snapshot store".to_owned()),
+        }
+    } else if mode == "0700" || mode == "user-sid-dacl" {
+        DoctorCheckWire {
+            id: "store-permissions".to_owned(),
+            status: WireCheckStatus::Pass,
+            message: format!("snapshot store directory permissions are restricted ({mode})"),
+            hint: None,
+        }
+    } else if mode == "dacl-present-unverified" {
+        let msg = "snapshot store directory DACL is present but owner-SID protection is not yet verified (dacl-present-unverified)".to_owned();
+        warnings.push(msg.clone());
+        DoctorCheckWire {
+            id: "store-permissions".to_owned(),
+            status: WireCheckStatus::Warn,
+            message: msg,
+            hint: Some(
+                "verify store directory ACLs manually with icacls until full user-SID verification is implemented"
+                    .to_owned(),
+            ),
+        }
+    } else {
+        let msg = format!("snapshot store directory mode is {mode} (expected 0700)");
+        warnings.push(msg.clone());
+        DoctorCheckWire {
+            id: "store-permissions".to_owned(),
+            status: WireCheckStatus::Warn,
+            message: msg,
+            hint: Some("run `chmod 700` on the snapshot store directory".to_owned()),
+        }
+    }
+}
+
 fn inspect_scheduler_wire(ctx: &AppContext, warnings: &mut Vec<String>) -> SchedulerWire {
     let backend = ctx.scheduler_backend();
     let Ok(slug) = bak_core::ProfileSlug::parse("default") else {
@@ -2370,21 +2624,36 @@ fn inspect_scheduler_wire(ctx: &AppContext, warnings: &mut Vec<String>) -> Sched
     let scheduler = NativeScheduler::for_paths(&ctx.paths);
     let status = scheduler.status(&slug).unwrap_or(ScheduleStatus::Unknown);
     let meta = ctx.read_scheduler_meta();
+    build_scheduler_wire(
+        status,
+        backend,
+        meta.as_ref(),
+        AppContext::now_unix(),
+        warnings,
+    )
+}
 
-    let (installed, interval_seconds) = match status {
+fn build_scheduler_wire(
+    status: ScheduleStatus,
+    backend: WireSchedulerBackend,
+    meta: Option<&SchedulerMeta>,
+    now_unix: i64,
+    warnings: &mut Vec<String>,
+) -> SchedulerWire {
+    let (installed, enabled, interval_seconds) = match status {
         ScheduleStatus::Installed { enabled, interval } => (
+            true,
             enabled,
             interval
                 .map(interval_to_seconds)
-                .or_else(|| meta.as_ref().and_then(|m| m.interval_seconds)),
+                .or_else(|| meta.and_then(|m| m.interval_seconds)),
         ),
-        ScheduleStatus::NotInstalled | ScheduleStatus::Unknown => (false, None),
+        ScheduleStatus::NotInstalled | ScheduleStatus::Unknown => (false, false, None),
     };
 
-    let last_run_unix = meta.as_ref().and_then(|m| m.last_run_unix);
+    let last_run_unix = meta.and_then(|m| m.last_run_unix);
     let last_run_at = last_run_unix.and_then(|ts| format_rfc3339_utc(ts).ok());
-    let now_unix = AppContext::now_unix();
-    let stale = if installed {
+    let stale = if installed && enabled {
         match (interval_seconds, last_run_unix) {
             (Some(secs), Some(last)) => {
                 let threshold = i64::try_from(secs.saturating_mul(2)).unwrap_or(i64::MAX);
@@ -2396,6 +2665,9 @@ fn inspect_scheduler_wire(ctx: &AppContext, warnings: &mut Vec<String>) -> Sched
     } else {
         false
     };
+    if installed && !enabled {
+        warnings.push("scheduler is installed but disabled".to_owned());
+    }
     if stale {
         warnings.push("scheduler heartbeat is overdue".to_owned());
     }
@@ -2596,9 +2868,10 @@ fn get_config_value(config: &AppConfig, key: &str) -> Result<String, CliError> {
         "debounce_seconds" => Ok(config.debounce_seconds.to_string()),
         "volatile_debounce_seconds" => Ok(config.volatile_debounce_seconds.to_string()),
         "symlink_policy" => Ok(symlink_policy_str(config.symlink_policy).to_owned()),
-        _ => Err(CliError::validation(format!(
-            "config: unknown or non-allowlisted key '{key}'"
-        ))),
+        _ => Err(CliError::validation_with_hint(
+            format!("config: unknown or non-allowlisted key '{key}'"),
+            "valid keys: include_credentials, debounce_seconds, volatile_debounce_seconds, symlink_policy",
+        )),
     }
 }
 
@@ -2614,8 +2887,9 @@ fn apply_config_set(
                 "true" => true,
                 "false" => false,
                 _ => {
-                    return Err(CliError::validation(
+                    return Err(CliError::validation_with_hint(
                         "config set include_credentials: expected 'true' or 'false'",
+                        "use `bak config set include_credentials true` or `false`",
                     ));
                 }
             };
@@ -2624,14 +2898,18 @@ fn apply_config_set(
         }
         "debounce_seconds" => {
             let secs = value.parse::<u64>().map_err(|_| {
-                CliError::validation("config set debounce_seconds: expected integer seconds")
+                CliError::validation_with_hint(
+                    "config set debounce_seconds: expected integer seconds",
+                    "pass a non-negative integer number of seconds",
+                )
             })?;
             config.debounce_seconds = secs;
         }
         "volatile_debounce_seconds" => {
             let secs = value.parse::<u64>().map_err(|_| {
-                CliError::validation(
+                CliError::validation_with_hint(
                     "config set volatile_debounce_seconds: expected integer seconds",
+                    "pass a non-negative integer number of seconds",
                 )
             })?;
             config.volatile_debounce_seconds = secs;
@@ -2643,16 +2921,18 @@ fn apply_config_set(
                 "copy-content" => SymlinkPolicy::CopyContent,
                 "skip" => SymlinkPolicy::Skip,
                 _ => {
-                    return Err(CliError::validation(
+                    return Err(CliError::validation_with_hint(
                         "config set symlink_policy: expected platform-default, preserve-relative, copy-content, or skip",
+                        "valid values: platform-default, preserve-relative, copy-content, skip",
                     ));
                 }
             };
         }
         _ => {
-            return Err(CliError::validation(format!(
-                "config set: unknown or non-allowlisted key '{key}'"
-            )));
+            return Err(CliError::validation_with_hint(
+                format!("config set: unknown or non-allowlisted key '{key}'"),
+                "valid keys: include_credentials, debounce_seconds, volatile_debounce_seconds, symlink_policy",
+            ));
         }
     }
     config
@@ -2684,5 +2964,237 @@ fn config_to_wire(
         symlink_policy: symlink_policy_str(config.symlink_policy).to_owned(),
         key,
         value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use bak_cas::{BUNDLE_FORMAT_VERSION, BUNDLE_MAGIC};
+    use bak_os::EnvPaths;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn test_ctx(temp: &TempDir) -> AppContext {
+        let root = temp.path();
+        let home_dir = root.join("home");
+        let config_root = root.join("config");
+        let data_root = root.join("data");
+        let state_root = root.join("state");
+        fs::create_dir_all(&home_dir).unwrap();
+        fs::create_dir_all(&config_root).unwrap();
+        fs::create_dir_all(&data_root).unwrap();
+        fs::create_dir_all(&state_root).unwrap();
+        let config_file = config_root.join("bak/v2/config.toml");
+        let store_dir = data_root.join("bak/v2/store");
+        let state_dir = state_root.join("bak/v2");
+        let v1_legacy_config_hint = config_root.join("bak/config.json");
+        AppContext {
+            paths: EnvPaths {
+                platform: bak_core::OsPlatform::Linux,
+                home_dir,
+                config_root,
+                data_root,
+                state_root,
+                config_file,
+                store_dir,
+                state_dir,
+                v1_legacy_config_hint,
+            },
+            fs: OsFs::new(),
+        }
+    }
+
+    #[test]
+    fn build_scheduler_wire_should_report_installed_independently_from_enabled() {
+        let mut warnings = Vec::new();
+        let wire = build_scheduler_wire(
+            ScheduleStatus::Installed {
+                enabled: false,
+                interval: Some(ScheduleInterval::Minutes(15)),
+            },
+            WireSchedulerBackend::SystemdUser,
+            None,
+            1_700_000_000,
+            &mut warnings,
+        );
+        assert!(wire.installed);
+        assert_eq!(wire.backend, WireSchedulerBackend::SystemdUser);
+        assert_eq!(wire.interval_seconds, Some(900));
+        assert!(!wire.stale);
+        assert!(warnings.iter().any(|w| w.contains("disabled")));
+    }
+
+    #[test]
+    fn doctor_store_permissions_should_warn_honestly_for_dacl_present_unverified() {
+        let mut warnings = Vec::new();
+        let check = build_store_permissions_check(true, "dacl-present-unverified", &mut warnings);
+        assert_eq!(check.status, WireCheckStatus::Warn);
+        assert!(check.message.contains("dacl-present-unverified"));
+        assert!(
+            check
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("icacls") && !h.contains("chmod"))
+        );
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn apply_targets_with_rollback_should_report_rollback_errors() {
+        let temp = TempDir::new().unwrap();
+        let ctx = test_ctx(&temp);
+        let store = ctx.ensure_store().unwrap();
+
+        let p1 = CanonicalRelPath::parse(".claude/a.json").unwrap();
+        let p2 = CanonicalRelPath::parse(".claude/sub/b.json").unwrap();
+        let original = b"{\"old\":true}";
+        write_live_regular(&ctx, &p1, original, 0o600).unwrap();
+        // Block p2 write by placing a regular file where its parent directory must be.
+        let blocker = CanonicalRelPath::parse(".claude/sub").unwrap();
+        write_live_regular(&ctx, &blocker, b"not-a-dir", 0o600).unwrap();
+
+        let missing_digest = sha256_bytes(b"missing-blob-bytes");
+        let targets = vec![
+            RestoreTarget {
+                path: p1.clone(),
+                kind: EntryKind::Regular,
+                digest: Some(sha256_bytes(b"{\"new\":1}")),
+                mode: 0o600,
+            },
+            RestoreTarget {
+                path: p2,
+                kind: EntryKind::Regular,
+                digest: Some(sha256_bytes(b"{\"new\":2}")),
+                mode: 0o600,
+            },
+        ];
+        let payloads = vec![
+            Some(Zeroizing::new(b"{\"new\":1}".to_vec())),
+            Some(Zeroizing::new(b"{\"new\":2}".to_vec())),
+        ];
+        let rollback = vec![
+            RollbackEntry::Regular {
+                path: p1,
+                digest: missing_digest,
+                mode: 0o600,
+            },
+            RollbackEntry::Remove(CanonicalRelPath::parse(".claude/sub/b.json").unwrap()),
+        ];
+
+        let err =
+            apply_targets_with_rollback(&ctx, &store, &targets, &payloads, &rollback).unwrap_err();
+        assert_eq!(err.code, ErrorCode::IoError);
+        assert!(
+            err.message.contains("rollback failed"),
+            "expected rollback error in message, got: {}",
+            err.message
+        );
+        assert!(err.hint.is_some());
+    }
+
+    #[test]
+    fn run_import_should_report_applied_count_and_skipped_symlink_warnings() {
+        let temp = TempDir::new().unwrap();
+        let ctx = test_ctx(&temp);
+        let cipher = AgeCipher::new();
+        let (sk, pk) = bak_cas::generate_pq_keypair();
+        let snap_id = SnapshotId::parse("snap_20261225T053800Z_deadbeef").unwrap();
+
+        let good_bytes = br#"{"theme":"nord"}"#;
+        let good_digest = sha256_bytes(good_bytes).to_hex();
+        // `.config/opencode/escape` passes bundle-level check (depth 2, `../../outside` stays at root),
+        // but on Linux `resolve_live_location` maps it to `config_root/opencode/escape` (depth 1),
+        // so `../../outside` escapes `config_root` and is skipped by `apply_targets_with_rollback`.
+        let header = serde_json::to_vec(&serde_json::json!({
+            "format_version": BUNDLE_FORMAT_VERSION,
+            "snapshot_id": snap_id.as_str(),
+            "created_at_unix": 1_700_000_000,
+            "contains_credentials": false,
+            "contains_rotating_auth": false,
+            "skipped_credentials": [],
+            "entries": [
+                {
+                    "path": ".config/opencode/escape",
+                    "kind": "symlink",
+                    "size": "../../outside".len(),
+                    "mode": 0o777,
+                    "mtime_unix": 1_700_000_000,
+                    "symlink_target": "../../outside"
+                },
+                {
+                    "path": ".config/opencode/opencode.json",
+                    "kind": "regular",
+                    "size": good_bytes.len(),
+                    "mode": 0o600,
+                    "mtime_unix": 1_700_000_000,
+                    "sha256": good_digest
+                }
+            ]
+        }))
+        .unwrap();
+
+        let mut frame = Vec::new();
+        frame.extend_from_slice(BUNDLE_MAGIC);
+        frame.extend_from_slice(&u32::try_from(header.len()).unwrap().to_le_bytes());
+        frame.extend_from_slice(&header);
+        frame.extend_from_slice(good_bytes);
+
+        let mut ciphertext = Vec::new();
+        {
+            let mut enc = cipher
+                .encrypt_writer_checked(&mut ciphertext, &EncryptionSpec::Recipient(pk))
+                .unwrap();
+            std::io::Write::write_all(&mut enc, &frame).unwrap();
+            enc.finish().unwrap();
+        }
+
+        let bundle_path = temp.path().join("bundle.age");
+        let id_path = temp.path().join("identity.txt");
+        fs::write(&bundle_path, &ciphertext).unwrap();
+        fs::write(&id_path, sk.as_bytes()).unwrap();
+
+        let preview = run_import(
+            &ctx,
+            &ImportArgs {
+                path: bundle_path.clone(),
+                identity: Some(id_path.clone()),
+                passphrase_stdin: false,
+                passphrase_prompt: false,
+                include_credentials: false,
+                dry_run: true,
+                confirm_token: None,
+                json: true,
+            },
+        )
+        .unwrap();
+        let token = preview.data.confirm_token.unwrap();
+
+        let applied = run_import(
+            &ctx,
+            &ImportArgs {
+                path: bundle_path,
+                identity: Some(id_path),
+                passphrase_stdin: false,
+                passphrase_prompt: false,
+                include_credentials: false,
+                dry_run: false,
+                confirm_token: Some(token),
+                json: true,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(applied.data.restored_count, 1);
+        assert!(
+            applied
+                .warnings
+                .iter()
+                .any(|w| w.contains("skipped symlink") && w.contains(".config/opencode/escape")),
+            "expected symlink skip warning, got: {:?}",
+            applied.warnings
+        );
     }
 }

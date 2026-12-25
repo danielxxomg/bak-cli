@@ -711,3 +711,253 @@ fn config_include_credentials_sets_timestamp_and_warns_in_status() {
 
     let _unused: &Path = env.home.as_path();
 }
+
+#[test]
+fn export_dry_run_should_not_create_store_or_mutate_disk() {
+    let env = IsolatedEnv::new();
+    let oc_path = env.write_opencode("{\"theme\":\"gruvbox\"}\n");
+    let plain_out = env.temp.path().join("plain-dry");
+    let bundle_out = env.temp.path().join("bundle-dry.age");
+
+    // 1. Fresh store dir must not be created by --dry-run (plain-dir).
+    let dry_plain = env
+        .cmd()
+        .args(["export", "--plain-dir", "--dry-run", "--out"])
+        .arg(&plain_out)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(dry_plain.status.code(), Some(0));
+    let dry_plain_json = parse_json(&dry_plain.stdout);
+    assert_envelope(&dry_plain_json, "export", true);
+    assert_eq!(dry_plain_json["data"]["dry_run"], true);
+    assert_eq!(dry_plain_json["data"]["entry_count"], 1);
+    assert!(
+        !env.store_dir.exists(),
+        "export --dry-run --plain-dir must not create store_dir"
+    );
+    assert!(!plain_out.exists());
+
+    // 2. Fresh store dir must not be created by --dry-run (age).
+    let dry_age = env
+        .cmd()
+        .args(["export", "--dry-run", "--passphrase-stdin", "--out"])
+        .arg(&bundle_out)
+        .arg("--json")
+        .write_stdin("test-passphrase-dry\n")
+        .output()
+        .unwrap();
+    assert_eq!(dry_age.status.code(), Some(0));
+    let dry_age_json = parse_json(&dry_age.stdout);
+    assert_envelope(&dry_age_json, "export", true);
+    assert_eq!(dry_age_json["data"]["dry_run"], true);
+    assert!(!env.store_dir.exists());
+    assert!(!bundle_out.exists());
+
+    // 3. Existing store must not receive a pre-export snapshot during --dry-run.
+    assert_eq!(
+        env.cmd()
+            .args(["snap", "--json"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(0)
+    );
+    fs::write(&oc_path, "{\"theme\":\"dracula\"}\n").unwrap();
+    let dry_after = env
+        .cmd()
+        .args(["export", "--plain-dir", "--dry-run", "--out"])
+        .arg(&plain_out)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(dry_after.status.code(), Some(0));
+    let list_json = parse_json(&env.cmd().args(["list", "--json"]).output().unwrap().stdout);
+    assert_eq!(
+        list_json["data"]["snapshots"].as_array().unwrap().len(),
+        1,
+        "export --dry-run must not append a pre-export snapshot"
+    );
+}
+
+#[test]
+fn status_and_list_dedup_bytes_should_report_compressed_deduplicated_size() {
+    let env = IsolatedEnv::new();
+    let compressible = format!("{{\"pad\":\"{}\"}}\n", "a".repeat(4096));
+    env.write_opencode(&compressible);
+    fs::write(env.opencode_dir.join("opencode.jsonc"), &compressible).unwrap();
+
+    let snap_out = env.cmd().args(["snap", "--json"]).output().unwrap();
+    assert_eq!(snap_out.status.code(), Some(0));
+    let snap_json = parse_json(&snap_out.stdout);
+    let expected_dedup = snap_json["data"]["dedup_bytes"].as_u64().unwrap();
+    assert!(expected_dedup > 0 && expected_dedup < 4096);
+
+    let status_json = parse_json(
+        &env.cmd()
+            .args(["status", "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    );
+    let status_dedup = status_json["data"]["last_snapshot"]["dedup_bytes"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(status_dedup, expected_dedup);
+
+    let list_json = parse_json(&env.cmd().args(["list", "--json"]).output().unwrap().stdout);
+    let list_dedup = list_json["data"]["snapshots"][0]["dedup_bytes"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(list_dedup, expected_dedup);
+}
+
+#[test]
+fn snap_if_changed_should_preserve_contains_credentials_from_existing_snapshot() {
+    let env = IsolatedEnv::new();
+    env.write_opencode("{\"theme\":\"nord\"}\n");
+    env.write_claude_creds("{\"oauth_token\":\"fake-token-abc\"}\n");
+    assert_eq!(
+        env.cmd()
+            .args(["config", "set", "include_credentials", "true", "--json"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(0)
+    );
+
+    let snap1 = parse_json(
+        &env.cmd()
+            .args(["snap", "--if-changed", "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    );
+    assert_eq!(snap1["data"]["created"], true);
+    assert_eq!(snap1["data"]["contains_credentials"], true);
+
+    let snap2 = parse_json(
+        &env.cmd()
+            .args(["snap", "--if-changed", "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    );
+    assert_eq!(snap2["data"]["created"], false);
+    assert_eq!(snap2["data"]["contains_credentials"], true);
+    assert_eq!(snap2["data"]["snapshot_id"], snap1["data"]["snapshot_id"]);
+}
+
+#[test]
+fn cli_errors_should_include_actionable_hints() {
+    let env = IsolatedEnv::new();
+    env.write_opencode("{\"v\":1}\n");
+    assert_eq!(
+        env.cmd()
+            .args(["snap", "--json"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(0)
+    );
+
+    let cases: Vec<(&[&str], u8, &str)> = vec![
+        (&["undo", "--json"], 5, "ENV_MISSING"),
+        (&["import", "missing.age", "--json"], 2, "VALIDATION_ERROR"),
+        (
+            &["config", "get", "bad_key", "--json"],
+            2,
+            "VALIDATION_ERROR",
+        ),
+        (
+            &["config", "set", "bad_key", "1", "--json"],
+            2,
+            "VALIDATION_ERROR",
+        ),
+        (
+            &[
+                "export",
+                "--plain-dir",
+                "--passphrase-stdin",
+                "--out",
+                "out",
+                "--json",
+            ],
+            2,
+            "VALIDATION_ERROR",
+        ),
+        (
+            &[
+                "export",
+                "--recipient",
+                "age1pq1test",
+                "--passphrase-stdin",
+                "--out",
+                "out.age",
+                "--json",
+            ],
+            2,
+            "VALIDATION_ERROR",
+        ),
+    ];
+
+    for (args, expected_exit, expected_code) in cases {
+        let out = env.cmd().args(args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(expected_exit)),
+            "{args:?}"
+        );
+        let json = parse_json(&out.stdout);
+        assert_envelope(&json, args[0], false);
+        assert_eq!(json["error"]["code"], expected_code, "{args:?}");
+        assert!(
+            json["error"]["hint"]
+                .as_str()
+                .is_some_and(|h| !h.trim().is_empty()),
+            "missing hint for {args:?}: {json}"
+        );
+    }
+}
+
+#[test]
+fn hook_install_should_include_target_config_paths_in_json_and_human_output() {
+    let env = IsolatedEnv::new();
+    let expected = [
+        ("claude", ".claude/settings.json"),
+        ("opencode", ".config/opencode/opencode.json"),
+        ("codex", ".codex/hooks.json"),
+        ("gemini", ".gemini/settings.json"),
+    ];
+
+    let install_out = env
+        .cmd()
+        .args(["hook", "install", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(install_out.status.code(), Some(0));
+    let install_json = parse_json(&install_out.stdout);
+    assert_envelope(&install_json, "hook", true);
+    let snippets = install_json["data"]["snippets"].as_array().unwrap();
+    assert_eq!(snippets.len(), expected.len());
+    for (agent, target) in expected {
+        let item = snippets
+            .iter()
+            .find(|s| s["agent"] == agent)
+            .unwrap_or_else(|| panic!("missing snippet for {agent}"));
+        assert_eq!(item["target_path"], target);
+    }
+
+    let human_out = env.cmd().args(["hook", "install"]).output().unwrap();
+    assert_eq!(human_out.status.code(), Some(0));
+    let human_stdout = String::from_utf8(human_out.stdout).unwrap();
+    for (_, target) in expected {
+        assert!(
+            human_stdout.contains(target),
+            "human output missing {target}:\n{human_stdout}"
+        );
+    }
+}

@@ -284,7 +284,11 @@ pub(crate) fn write_hook_info(
         data.action, data.debounce_seconds, data.volatile_debounce_seconds
     )?;
     for snippet in &data.snippets {
-        writeln!(out, "\n--- {} ---\n{}", snippet.agent, snippet.snippet)?;
+        writeln!(
+            out,
+            "\n--- {} ({}) ---\n{}",
+            snippet.agent, snippet.target_path, snippet.snippet
+        )?;
     }
     Ok(())
 }
