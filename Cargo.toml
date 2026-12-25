@@ -22,7 +22,6 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
 etcetera = "0.11.0"
-camino = { version = "1.2.6", features = ["serde1"] }
 indexmap = { version = "2.15.0", features = ["serde"] }
 
 # Flat CAS, diff & FS (File::lock / try_lock is stdlib since Rust 1.89)
@@ -49,7 +48,6 @@ tokio = { version = "1.55.0", default-features = false, features = ["rt", "io-st
 
 # Errors, logging & testing
 thiserror = "2.0.24"
-anyhow = "1.0.105"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "env-filter"] }
 insta = { version = "1.49.0", features = ["json"] }

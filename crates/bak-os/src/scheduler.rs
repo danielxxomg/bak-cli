@@ -169,7 +169,7 @@ impl SystemdUserScheduler {
              \n\
              [Service]\n\
              Type=oneshot\n\
-             ExecStart=\"{escaped_exe}\" snapshot --profile {slug_str} --reason scheduled\n"
+             ExecStart=\"{escaped_exe}\" snap --if-changed --reason scheduled --label {slug_str}\n"
         ))
     }
 
@@ -529,11 +529,12 @@ impl LaunchdScheduler {
                <key>ProgramArguments</key>\n\
                <array>\n\
                  <string>{escaped_exe}</string>\n\
-                 <string>snapshot</string>\n\
-                 <string>--profile</string>\n\
-                 <string>{slug_str}</string>\n\
+                 <string>snap</string>\n\
+                 <string>--if-changed</string>\n\
                  <string>--reason</string>\n\
                  <string>scheduled</string>\n\
+                 <string>--label</string>\n\
+                 <string>{slug_str}</string>\n\
                </array>\n\
                <key>StartCalendarInterval</key>\n\
              {calendar_block}\
@@ -761,7 +762,7 @@ impl TaskScheduler {
                <Actions Context=\"Author\">\n\
                  <Exec>\n\
                    <Command>{escaped_exe}</Command>\n\
-                   <Arguments>snapshot --profile {slug_str} --reason scheduled</Arguments>\n\
+                   <Arguments>snap --if-changed --reason scheduled --label {slug_str}</Arguments>\n\
                  </Exec>\n\
                </Actions>\n\
              </Task>\n"
@@ -984,7 +985,7 @@ mod tests {
         let s = slug("daily_home");
         let service =
             SystemdUserScheduler::render_service(&s, r#"/opt/bak app/100%/bin"bak"#).unwrap();
-        assert!(service.contains("ExecStart=\"/opt/bak app/100%%/bin\\\"bak\" snapshot --profile daily_home --reason scheduled"));
+        assert!(service.contains("ExecStart=\"/opt/bak app/100%%/bin\\\"bak\" snap --if-changed --reason scheduled --label daily_home"));
         assert!(!service.contains("/bin/sh"));
 
         let mins = SystemdUserScheduler::render_timer(&s, ScheduleInterval::Minutes(15)).unwrap();

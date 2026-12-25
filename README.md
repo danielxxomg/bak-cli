@@ -4,6 +4,8 @@ Safe, cross-OS (Linux, macOS, Windows) local history, instant undo, and encrypte
 
 > **Status:** `v2.0.0-alpha.0` workspace scaffold on branch `feat/v2`. Legacy Go v1 (`v1.4.1` latest, `v1.5.0-rc3` HEAD) is archived at git tag `archive/v1.5.0-rc3`.
 
+mcp-name: io.github.danielxxomg/bak
+
 ## Core jobs
 
 1. **Exact local history & undo:** Automatic snapshots for AI coding agent configs (`~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.gemini`, `~/.agents`, and more) with two-phase restore (`confirm_token` + mandatory `pre-restore` snapshot).
