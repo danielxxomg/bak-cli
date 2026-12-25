@@ -33,12 +33,14 @@ pub fn generate_pq_keypair() -> (SecretBytes, String) {
 ///
 /// # Finalization Note
 ///
-/// Because [`BundleCipher::encrypt_writer`] returns `Box<dyn Write + 'a>`, the
-/// returned writer finalizes the authenticated `age` STREAM chunk (and optional
-/// ASCII armor footer) on drop. Calling [`Write::flush`] mid-stream flushes the
-/// underlying writer without closing the encrypted stream prematurely. Callers
-/// streaming into a bounded sink should verify the sink state after dropping the
-/// writer to detect any error produced during finalization.
+/// Direct callers using [`AgeCipher`] should prefer
+/// [`AgeCipher::encrypt_writer_checked`] and call [`AgeEncryptWriter::finish`]
+/// so STREAM trailer, ASCII armor footer, and sink write errors are returned
+/// explicitly. Because [`BundleCipher::encrypt_writer`] returns
+/// `Box<dyn Write + 'a>`, that trait path finalizes on drop as a fallback;
+/// callers on the trait path must inspect their sink's error state after
+/// dropping the writer. Calling [`Write::flush`] mid-stream flushes buffered
+/// bytes without closing the encrypted stream prematurely.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AgeCipher {
     armored: bool,
@@ -87,14 +89,17 @@ impl AgeCipher {
         self.max_scrypt_work_factor = Some(max_log_n);
         self
     }
-}
 
-impl BundleCipher for AgeCipher {
-    fn encrypt_writer<'a>(
+    /// Wraps `out` in an [`AgeEncryptWriter`] with explicit error-returning finalization.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CipherError`] if `spec` is invalid or writing the `age` header fails.
+    pub fn encrypt_writer_checked<'a>(
         &self,
         out: &'a mut dyn Write,
         spec: &EncryptionSpec,
-    ) -> Result<Box<dyn Write + 'a>, CipherError> {
+    ) -> Result<AgeEncryptWriter<'a>, CipherError> {
         let encryptor = build_encryptor(spec, self.scrypt_work_factor)?;
         let format = if self.armored {
             Format::AsciiArmor
@@ -109,9 +114,19 @@ impl BundleCipher for AgeCipher {
             .map_err(|_| CipherError::Io {
                 context: "failed to write age encryption header".to_owned(),
             })?;
-        Ok(Box::new(FinishingAgeWriter {
+        Ok(AgeEncryptWriter {
             inner: Some(stream),
-        }))
+        })
+    }
+}
+
+impl BundleCipher for AgeCipher {
+    fn encrypt_writer<'a>(
+        &self,
+        out: &'a mut dyn Write,
+        spec: &EncryptionSpec,
+    ) -> Result<Box<dyn Write + 'a>, CipherError> {
+        Ok(Box::new(self.encrypt_writer_checked(out, spec)?))
     }
 
     fn decrypt_reader<'a>(
@@ -145,11 +160,41 @@ impl BundleCipher for AgeCipher {
     }
 }
 
-struct FinishingAgeWriter<'a> {
+/// Streaming `age` encrypting writer supporting explicit error-returning finalization.
+///
+/// Call [`Self::finish`] after writing all plaintext bytes to surface any STREAM
+/// trailer, armor footer, or underlying sink write error. Dropping without calling
+/// [`Self::finish`] performs best-effort finalization because [`Drop`] cannot
+/// return a `Result`.
+pub struct AgeEncryptWriter<'a> {
     inner: Option<StreamWriter<ArmoredWriter<&'a mut dyn Write>>>,
 }
 
-impl Write for FinishingAgeWriter<'_> {
+impl AgeEncryptWriter<'_> {
+    /// Finalizes the `age` STREAM trailer and optional ASCII armor footer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CipherError::Io`] if finalizing or flushing the underlying sink fails.
+    pub fn finish(mut self) -> Result<(), CipherError> {
+        self.finish_inner()
+    }
+
+    fn finish_inner(&mut self) -> Result<(), CipherError> {
+        let Some(writer) = self.inner.take() else {
+            return Ok(());
+        };
+        writer
+            .finish()
+            .and_then(ArmoredWriter::finish)
+            .map(|_| ())
+            .map_err(|_| CipherError::Io {
+                context: "failed finalizing age encrypted stream".to_owned(),
+            })
+    }
+}
+
+impl Write for AgeEncryptWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let Some(writer) = self.inner.as_mut() else {
             return Err(io::Error::new(
@@ -168,11 +213,11 @@ impl Write for FinishingAgeWriter<'_> {
     }
 }
 
-impl Drop for FinishingAgeWriter<'_> {
+impl Drop for AgeEncryptWriter<'_> {
     fn drop(&mut self) {
-        if let Some(writer) = self.inner.take() {
-            let _ = writer.finish().and_then(ArmoredWriter::finish);
-        }
+        // Fallback only for callers dropping through `Box<dyn Write>` (`BundleCipher`).
+        // Checked callers use `AgeEncryptWriter::finish`.
+        let _ = self.finish_inner();
     }
 }
 
@@ -283,5 +328,51 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(err, CipherError::Io { .. }));
+    }
+
+    struct FailWhenArmed {
+        buf: Vec<u8>,
+        armed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Write for FailWhenArmed {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "sink broken"));
+            }
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "flush broken"));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn encrypt_writer_checked_finish_should_surface_finalization_sink_error() {
+        let (_, recipient) = generate_pq_keypair();
+        let cipher = AgeCipher::armored();
+        let armed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut sink = FailWhenArmed {
+            buf: Vec::new(),
+            armed: std::sync::Arc::clone(&armed),
+        };
+        let mut writer = cipher
+            .encrypt_writer_checked(&mut sink, &EncryptionSpec::Recipient(recipient))
+            .unwrap();
+        writer.write_all(b"hello").unwrap();
+        writer.flush().unwrap();
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = writer.finish().unwrap_err();
+        assert_eq!(
+            err,
+            CipherError::Io {
+                context: "failed finalizing age encrypted stream".to_owned(),
+            }
+        );
     }
 }

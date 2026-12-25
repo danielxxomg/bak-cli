@@ -293,7 +293,35 @@ fn stream_encrypted_bundle<F: SafeFs, C: BundleCipher>(
     max_bundle_bytes: u64,
 ) -> Result<(Vec<u8>, u64), CasError> {
     let ciphertext_cap = max_ciphertext_bytes(max_bundle_bytes);
-    let mut sink = CappedWriter::new(Vec::new(), ciphertext_cap);
+    let sink = CappedWriter::new(Vec::new(), ciphertext_cap);
+    stream_encrypted_bundle_to_sink(
+        store,
+        fs,
+        ordered_entries,
+        header_json,
+        header_len_u32,
+        spec,
+        cipher,
+        max_bundle_bytes,
+        sink,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threads explicit store, cipher, framed header slices, and bounded sink"
+)]
+fn stream_encrypted_bundle_to_sink<F: SafeFs, C: BundleCipher, W: Write>(
+    store: &FlatCasStore,
+    fs: &F,
+    ordered_entries: &[bak_core::ExportEntry],
+    header_json: &[u8],
+    header_len_u32: u32,
+    spec: &bak_core::EncryptionSpec,
+    cipher: &C,
+    max_bundle_bytes: u64,
+    mut sink: CappedWriter<W>,
+) -> Result<(W, u64), CasError> {
     let mut written_payload_bytes = 0u64;
 
     let stream_result: Result<(), CasError> = {
@@ -333,9 +361,9 @@ fn stream_encrypted_bundle<F: SafeFs, C: BundleCipher>(
         res
     };
 
-    let ciphertext = sink.into_inner()?;
+    let output = sink.into_inner()?;
     stream_result?;
-    Ok((ciphertext, written_payload_bytes))
+    Ok((output, written_payload_bytes))
 }
 
 /// Exports clean entries from an unsealed plan into `out_root` with mode `0600`.
@@ -738,34 +766,43 @@ struct BundleEntryOwned {
     symlink_target: Option<String>,
 }
 
-struct CappedWriter {
-    buf: Vec<u8>,
+struct CappedWriter<W = Vec<u8>> {
+    inner: W,
+    written: u64,
     max_bytes: u64,
     exceeded: bool,
+    sink_error: Option<io::ErrorKind>,
 }
 
-impl CappedWriter {
-    const fn new(buf: Vec<u8>, max_bytes: u64) -> Self {
+impl<W> CappedWriter<W> {
+    const fn new(inner: W, max_bytes: u64) -> Self {
         Self {
-            buf,
+            inner,
+            written: 0,
             max_bytes,
             exceeded: false,
+            sink_error: None,
         }
     }
 
-    fn into_inner(self) -> Result<Vec<u8>, CasError> {
+    fn into_inner(self) -> Result<W, CasError> {
         if self.exceeded {
             return Err(CasError::BundleTooLarge {
                 max_bytes: self.max_bytes,
             });
         }
-        Ok(self.buf)
+        if let Some(kind) = self.sink_error {
+            return Err(CasError::Cipher(bak_core::CipherError::Io {
+                context: format!("failed finalizing encrypted bundle stream ({kind:?})"),
+            }));
+        }
+        Ok(self.inner)
     }
 }
 
-impl Write for CappedWriter {
+impl<W: Write> Write for CappedWriter<W> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let next = (self.buf.len() as u64).checked_add(data.len() as u64);
+        let next = self.written.checked_add(data.len() as u64);
         if next.is_none_or(|sum| sum > self.max_bytes) {
             self.exceeded = true;
             return Err(io::Error::new(
@@ -773,12 +810,30 @@ impl Write for CappedWriter {
                 "bundle ciphertext limit exceeded",
             ));
         }
-        self.buf.extend_from_slice(data);
-        Ok(data.len())
+        match self.inner.write(data) {
+            Ok(n) => {
+                self.written = self.written.saturating_add(n as u64);
+                Ok(n)
+            }
+            Err(err) => {
+                if self.sink_error.is_none() {
+                    self.sink_error = Some(err.kind());
+                }
+                Err(err)
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        match self.inner.flush() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if self.sink_error.is_none() {
+                    self.sink_error = Some(err.kind());
+                }
+                Err(err)
+            }
+        }
     }
 }
 
@@ -828,4 +883,172 @@ const fn max_ciphertext_bytes(max_plaintext_bytes: u64) -> u64 {
     let chunks = framed / (64 * 1024) + 1;
     let binary = framed.saturating_add(chunks.saturating_mul(16));
     (binary.saturating_mul(66) / 48).saturating_add(4096)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bak_core::{CipherError, EncryptionSpec, FsError, LockGuard};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FailOnDropCipher {
+        flush_called: Arc<AtomicBool>,
+    }
+
+    struct FailOnDropWriter<'a> {
+        out: &'a mut dyn Write,
+        flush_called: Arc<AtomicBool>,
+    }
+
+    impl Write for FailOnDropWriter<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.out.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flush_called.store(true, Ordering::SeqCst);
+            self.out.flush()
+        }
+    }
+
+    impl Drop for FailOnDropWriter<'_> {
+        fn drop(&mut self) {
+            // Simulate a silent finalization write failure inside `Drop`.
+            let _ = self.out.write(b"trailer");
+        }
+    }
+
+    impl BundleCipher for FailOnDropCipher {
+        fn encrypt_writer<'a>(
+            &self,
+            out: &'a mut dyn Write,
+            _spec: &EncryptionSpec,
+        ) -> Result<Box<dyn Write + 'a>, CipherError> {
+            Ok(Box::new(FailOnDropWriter {
+                out,
+                flush_called: Arc::clone(&self.flush_called),
+            }))
+        }
+
+        fn decrypt_reader<'a>(
+            &self,
+            _input: &'a mut dyn Read,
+            _spec: &DecryptionSpec,
+        ) -> Result<Box<dyn Read + 'a>, CipherError> {
+            Err(CipherError::AuthenticationFailed)
+        }
+    }
+
+    struct FailOnTrailerSink {
+        buf: Vec<u8>,
+    }
+
+    impl Write for FailOnTrailerSink {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data == b"trailer" {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "trailer failed"));
+            }
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct EmptyFs;
+
+    impl SafeFs for EmptyFs {
+        fn read_file(&self, _: &VerifiedRoot, _: &CanonicalRelPath) -> Result<Vec<u8>, FsError> {
+            Err(FsError::NotFound)
+        }
+
+        fn write_atomic(
+            &self,
+            _: &VerifiedRoot,
+            _: &CanonicalRelPath,
+            _: &[u8],
+            _: u32,
+        ) -> Result<(), FsError> {
+            Ok(())
+        }
+
+        fn read_link(&self, _: &VerifiedRoot, _: &CanonicalRelPath) -> Result<String, FsError> {
+            Err(FsError::NotFound)
+        }
+
+        fn list_dir(
+            &self,
+            _: &VerifiedRoot,
+            _: Option<&CanonicalRelPath>,
+        ) -> Result<Vec<bak_core::DirEntry>, FsError> {
+            Ok(Vec::new())
+        }
+
+        fn remove_file(&self, _: &VerifiedRoot, _: &CanonicalRelPath) -> Result<(), FsError> {
+            Ok(())
+        }
+
+        fn metadata(
+            &self,
+            _: &VerifiedRoot,
+            _: &CanonicalRelPath,
+        ) -> Result<bak_core::EntryMeta, FsError> {
+            Err(FsError::NotFound)
+        }
+
+        fn ensure_private_dir(
+            &self,
+            _: &VerifiedRoot,
+            _: Option<&CanonicalRelPath>,
+        ) -> Result<(), FsError> {
+            Ok(())
+        }
+
+        fn try_lock_exclusive(
+            &self,
+            _: &VerifiedRoot,
+            _: &CanonicalRelPath,
+        ) -> Result<LockGuard, FsError> {
+            Ok(LockGuard::new(|| {}))
+        }
+
+        fn create_symlink_relative(
+            &self,
+            _: &VerifiedRoot,
+            _: &CanonicalRelPath,
+            _: &str,
+        ) -> Result<(), FsError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stream_encrypted_bundle_should_error_on_non_cap_finalization_sink_failure() {
+        let store =
+            FlatCasStore::new(VerifiedRoot::from_checked_string("/store".to_owned()).unwrap());
+        let flush_called = Arc::new(AtomicBool::new(false));
+        let cipher = FailOnDropCipher {
+            flush_called: Arc::clone(&flush_called),
+        };
+        let sink = CappedWriter::new(FailOnTrailerSink { buf: Vec::new() }, 4096);
+        let res = stream_encrypted_bundle_to_sink(
+            &store,
+            &EmptyFs,
+            &[],
+            b"{}",
+            2,
+            &EncryptionSpec::Recipient("unused".to_owned()),
+            &cipher,
+            1024,
+            sink,
+        );
+        assert!(flush_called.load(Ordering::SeqCst));
+        let err = res
+            .err()
+            .expect("finalization sink failure must return Err");
+        assert!(matches!(err, CasError::Cipher(CipherError::Io { .. })));
+    }
 }
