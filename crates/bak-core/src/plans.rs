@@ -669,7 +669,14 @@ fn effective_sensitivity(path: &CanonicalRelPath, declared: &SensitivityClass) -
     by_path
 }
 
-fn validate_relative_symlink_target(
+/// Validates that `target` is a strictly relative symlink staying within the root
+/// when resolved lexically from `link_path`'s parent directory.
+///
+/// # Errors
+///
+/// Returns [`ImportError::EscapingSymlink`] when `target` is empty, contains control
+/// characters, starts with `/` or `\` or a drive prefix, or traverses above the root.
+pub fn validate_relative_symlink_target(
     link_path: &CanonicalRelPath,
     target: &str,
 ) -> Result<(), ImportError> {

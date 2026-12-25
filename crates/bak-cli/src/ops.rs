@@ -16,7 +16,7 @@ use bak_core::{
     DecryptionSpec, DiffStatus, EncryptionSpec, EntryKind, EntryMeta, ExportEntry, ExportPlan,
     FsError, ImportLimits, RestorePlan, RestoreTarget, RestoreToken, SafeFs, ScheduleInterval,
     ScheduleStatus, Scheduler, SecretBytes, SensitivityClass, SnapshotId, SnapshotReason,
-    SymlinkPolicy, classify_path,
+    SymlinkPolicy, classify_path, validate_relative_symlink_target,
 };
 use bak_os::{NativeScheduler, OsFs};
 use serde_json::Value;
@@ -30,8 +30,8 @@ use crate::cli::{
 use crate::collect::{
     LiveState, PendingTokenRecord, agent_for_path, collect_authored_entries, consume_pending_token,
     detect_tracked_agents, find_pending_token, match_watched_hook_path, read_live_state,
-    remove_live_entry, save_pending_token, scan_symlinks_readonly, write_live_regular,
-    write_live_symlink,
+    remove_live_entry, resolve_live_location, save_pending_token, scan_symlinks_readonly,
+    write_live_regular, write_live_symlink,
 };
 use crate::wire::{
     CLI_REDACTED_MARKER, CliError, CommandOutput, ConfigData, DiffData, DoctorCheckWire,
@@ -405,6 +405,9 @@ pub(crate) fn run_diff(
             args.show_secrets,
             args.max_lines as usize,
         );
+        if filter_path.is_none() && matches!(file_diff.status, DiffStatus::Unchanged) {
+            continue;
+        }
         if file_diff.redacted {
             redacted_count += 1;
         }
@@ -1403,7 +1406,7 @@ pub(crate) fn run_config(
     }
 }
 
-fn try_hook_snapshot(ctx: &AppContext, agent: &str, matched_path: &str) -> Result<(), CliError> {
+fn try_hook_snapshot(ctx: &AppContext, _agent: &str, matched_path: &str) -> Result<(), CliError> {
     let config = ctx.load_config_readonly()?;
     let store = ctx.ensure_store()?;
     let _lock = acquire_store_lock(&store, ctx.fs)?;
@@ -1418,7 +1421,8 @@ fn try_hook_snapshot(ctx: &AppContext, agent: &str, matched_path: &str) -> Resul
             return Ok(());
         }
     }
-    let collected = collect_authored_entries(ctx, &config, Some(agent))?;
+    // Capture a full baseline across all tracked harnesses so `bak status` never sees partial drift.
+    let collected = collect_authored_entries(ctx, &config, None)?;
     if collected.entries.is_empty() {
         return Ok(());
     }
@@ -1959,8 +1963,10 @@ fn apply_snapshot_restore(
         )
         .map_err(|err| CliError::from(bak_core::CoreError::Restore(err)))?;
     let (_, apply_targets) = confirmed.into_apply_targets();
-    apply_targets_with_rollback(ctx, store, &apply_targets, &payloads, &rollback)?;
+    let (applied_count, skipped_symlink_warnings) =
+        apply_targets_with_rollback(ctx, store, &apply_targets, &payloads, &rollback)?;
     consume_pending_token(store, ctx.fs, provided_token, now_unix)?;
+    warnings.extend(skipped_symlink_warnings);
 
     if skipped_credential_count > 0 {
         warnings.push(format!(
@@ -1975,7 +1981,7 @@ fn apply_snapshot_restore(
             confirm_token: None,
             expires_at: None,
             safety_snapshot_id: Some(safety_id.as_str().to_owned()),
-            restored_count: apply_targets.len() as u64,
+            restored_count: applied_count as u64,
             skipped_credential_count,
             files,
             warnings: warnings.clone(),
@@ -2079,9 +2085,22 @@ fn apply_targets_with_rollback(
     targets: &[RestoreTarget],
     payloads: &[Option<Zeroizing<Vec<u8>>>],
     rollback: &[RollbackEntry],
-) -> Result<(), CliError> {
+) -> Result<(usize, Vec<String>), CliError> {
     let mut touched = Vec::with_capacity(targets.len());
+    let mut applied_count = 0usize;
+    let mut skipped_warnings = Vec::new();
     for (idx, (target, payload)) in targets.iter().zip(payloads.iter()).enumerate() {
+        if let EntryKind::Symlink { target: link } = &target.kind {
+            let is_safe = resolve_live_location(&ctx.paths, &target.path)
+                .is_some_and(|loc| validate_relative_symlink_target(&loc.rel_path, link).is_ok());
+            if !is_safe {
+                skipped_warnings.push(format!(
+                    "skipped symlink '{}' with non-relative or root-escaping target (existing entry preserved)",
+                    target.path.as_str()
+                ));
+                continue;
+            }
+        }
         let res = match &target.kind {
             EntryKind::Regular => {
                 let bytes = payload.as_deref().map_or(&[][..], Vec::as_slice);
@@ -2108,8 +2127,9 @@ fn apply_targets_with_rollback(
             return Err(write_err);
         }
         touched.push(idx);
+        applied_count += 1;
     }
-    Ok(())
+    Ok((applied_count, skipped_warnings))
 }
 
 enum DiffSide {
@@ -2201,6 +2221,25 @@ fn build_single_diff(
 ) -> FileDiff {
     let before_bytes = before.and_then(|e| e.bytes.as_deref().map(Vec::as_slice));
     let after_bytes = after.and_then(|e| e.bytes.as_deref().map(Vec::as_slice));
+
+    // Fast path: skip regex/entropy scanning for identical entries (avoids scanning large unchanged assets).
+    if let (Some(b), Some(a)) = (before, after)
+        && b.kind == a.kind
+        && before_bytes == after_bytes
+    {
+        return FileDiff {
+            path: path.clone(),
+            status: DiffStatus::Unchanged,
+            binary: false,
+            redacted: false,
+            truncated: false,
+            size_bytes: None,
+            sha256_prefix: None,
+            hunks: None,
+            lines_added: 0,
+            lines_removed: 0,
+        };
+    }
 
     let sensitivity = if show_secrets {
         SensitivityClass::Clean

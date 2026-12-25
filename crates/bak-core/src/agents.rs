@@ -301,6 +301,7 @@ pub const HARNESS_SPECS: &[HarnessSpec] = &[
             "settings.local.json",
             "keybindings.json",
             "CLAUDE.md",
+            "rules/",
             "agents/",
             "commands/",
             "hooks/",

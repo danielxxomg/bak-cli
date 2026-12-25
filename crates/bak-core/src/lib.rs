@@ -23,7 +23,7 @@ pub use plans::{
     CleanScanProof, Confirmed, CredentialExportAck, DryRun, ExportEntry, ExportPlan, ImportBundle,
     ImportLimits, Planned, RawImportEntry, RestorePlan, RestoreTarget, Sealed, SealedExportPayload,
     SecretsExcluded, SecretsIncluded, SkippedExportEntry, Unsealed, Untrusted, Verified,
-    VerifiedImportEntry,
+    VerifiedImportEntry, validate_relative_symlink_target,
 };
 pub use policy::{
     SkipDecision, classify_path, is_omarchy_stock_symlink, is_rotating_auth,

@@ -8,6 +8,7 @@ use bak_cas::{FlatCasStore, SnapshotInputEntry};
 use bak_core::{
     AppConfig, CanonicalRelPath, CaseFoldKey, EntryKind, FsError, HARNESS_SPECS, HarnessSpec,
     OsPlatform, SafeFs, SkipDecision, VerifiedRoot, is_omarchy_stock_symlink, should_skip_snapshot,
+    validate_relative_symlink_target,
 };
 use bak_os::{EnvPaths, OsFs, walk_authored};
 use serde::{Deserialize, Serialize};
@@ -797,6 +798,9 @@ pub(crate) fn write_live_symlink(
 ) -> Result<(), CliError> {
     let loc = resolve_live_location(&ctx.paths, canonical_path)
         .ok_or_else(|| CliError::validation("resolve live symlink target path failed"))?;
+    // Validate strictly before creating directories or removing the existing live entry.
+    validate_relative_symlink_target(&loc.rel_path, target)
+        .map_err(|_| CliError::from(FsError::SymlinkRefused))?;
     std::fs::create_dir_all(&loc.base_dir).map_err(|err| {
         CliError::new(
             ErrorCode::IoError,

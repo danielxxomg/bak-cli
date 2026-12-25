@@ -7,6 +7,7 @@ use bak_core::{
     RestoreError, RestorePlan, RestoreTarget, RestoreToken, SafeFs, SensitivityClass, SkipDecision,
     SnapshotId, SnapshotReason, VerifiedRoot, classify_path, is_omarchy_stock_symlink,
     is_rotating_auth, is_volatile_debounce_target, should_skip_snapshot,
+    validate_relative_symlink_target,
 };
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -1039,6 +1040,9 @@ fn apply_single_target<F: SafeFs>(
         EntryKind::Symlink {
             target: link_target,
         } => {
+            // Validate before removing the existing entry so rejected targets never delete live files.
+            validate_relative_symlink_target(&target.path, link_target)
+                .map_err(|_| CasError::Fs(FsError::SymlinkRefused))?;
             match fs.remove_file(root, &target.path) {
                 Ok(()) | Err(FsError::NotFound) => {}
                 Err(err) => return Err(CasError::Fs(err)),
@@ -1068,6 +1072,8 @@ fn rollback_touched<F: SafeFs>(
                 fs.write_atomic(root, path, bytes.as_slice(), *mode)?;
             }
             RollbackKind::RestoreSymlink { target } => {
+                validate_relative_symlink_target(path, target)
+                    .map_err(|_| CasError::Fs(FsError::SymlinkRefused))?;
                 match fs.remove_file(root, path) {
                     Ok(()) | Err(FsError::NotFound) => {}
                     Err(err) => return Err(CasError::Fs(err)),
