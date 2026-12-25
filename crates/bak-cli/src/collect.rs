@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use bak_cas::{FlatCasStore, SnapshotInputEntry};
 use bak_core::{
     AppConfig, CanonicalRelPath, CaseFoldKey, EntryKind, FsError, HARNESS_SPECS, HarnessSpec,
-    OsPlatform, SafeFs, SkipDecision, VerifiedRoot, is_omarchy_stock_symlink, should_skip_snapshot,
-    validate_relative_symlink_target,
+    OsPlatform, SafeFs, SkipDecision, is_omarchy_stock_symlink, should_skip_snapshot,
 };
 use bak_os::{EnvPaths, OsFs, walk_authored};
 use serde::{Deserialize, Serialize};
@@ -752,97 +751,6 @@ pub(crate) fn read_live_state(
                 mtime_unix: meta.mtime_unix,
             })
         }
-    }
-}
-
-/// Writes or removes a single live entry atomically via [`OsFs`].
-///
-/// # Errors
-///
-/// Returns [`CliError`] if root verification, directory creation, or atomic write fails.
-pub(crate) fn write_live_regular(
-    ctx: &AppContext,
-    canonical_path: &CanonicalRelPath,
-    bytes: &[u8],
-    mode: u32,
-) -> Result<(), CliError> {
-    let loc = resolve_live_location(&ctx.paths, canonical_path)
-        .ok_or_else(|| CliError::validation("resolve live target path failed"))?;
-    std::fs::create_dir_all(&loc.base_dir).map_err(|err| {
-        CliError::new(
-            ErrorCode::IoError,
-            format!("restore create base directory failed ({:?})", err.kind()),
-            false,
-            None,
-        )
-    })?;
-    let root: VerifiedRoot = OsFs::verify_root(&loc.base_dir)?;
-    if let Some(parent) = loc.rel_path.parent() {
-        let parent_rel = CanonicalRelPath::parse(parent)
-            .map_err(|err| CliError::validation(format!("restore parent path: {err}")))?;
-        ctx.fs.ensure_private_dir(&root, Some(&parent_rel))?;
-    }
-    ctx.fs.write_atomic(&root, &loc.rel_path, bytes, mode)?;
-    Ok(())
-}
-
-/// Recreates a relative symlink at `canonical_path` via [`OsFs`].
-///
-/// # Errors
-///
-/// Returns [`CliError`] if symlink creation is unsupported or fails.
-pub(crate) fn write_live_symlink(
-    ctx: &AppContext,
-    canonical_path: &CanonicalRelPath,
-    target: &str,
-) -> Result<(), CliError> {
-    let loc = resolve_live_location(&ctx.paths, canonical_path)
-        .ok_or_else(|| CliError::validation("resolve live symlink target path failed"))?;
-    // Validate strictly before creating directories or removing the existing live entry.
-    validate_relative_symlink_target(&loc.rel_path, target)
-        .map_err(|_| CliError::from(FsError::SymlinkRefused))?;
-    std::fs::create_dir_all(&loc.base_dir).map_err(|err| {
-        CliError::new(
-            ErrorCode::IoError,
-            format!("restore create base directory failed ({:?})", err.kind()),
-            false,
-            None,
-        )
-    })?;
-    let root = OsFs::verify_root(&loc.base_dir)?;
-    if let Some(parent) = loc.rel_path.parent() {
-        let parent_rel = CanonicalRelPath::parse(parent)
-            .map_err(|err| CliError::validation(format!("restore parent path: {err}")))?;
-        ctx.fs.ensure_private_dir(&root, Some(&parent_rel))?;
-    }
-    match ctx.fs.remove_file(&root, &loc.rel_path) {
-        Ok(()) | Err(FsError::NotFound) => {}
-        Err(err) => return Err(CliError::from(err)),
-    }
-    ctx.fs
-        .create_symlink_relative(&root, &loc.rel_path, target)?;
-    Ok(())
-}
-
-/// Removes a live entry at `canonical_path` via [`OsFs`], ignoring missing entries.
-///
-/// # Errors
-///
-/// Returns [`CliError`] if root verification or safe removal fails.
-pub(crate) fn remove_live_entry(
-    ctx: &AppContext,
-    canonical_path: &CanonicalRelPath,
-) -> Result<(), CliError> {
-    let Some(loc) = resolve_live_location(&ctx.paths, canonical_path) else {
-        return Ok(());
-    };
-    if !loc.base_dir.exists() {
-        return Ok(());
-    }
-    let root = OsFs::verify_root(&loc.base_dir)?;
-    match ctx.fs.remove_file(&root, &loc.rel_path) {
-        Ok(()) | Err(FsError::NotFound) => Ok(()),
-        Err(err) => Err(CliError::from(err)),
     }
 }
 

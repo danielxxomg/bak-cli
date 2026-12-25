@@ -1,7 +1,8 @@
-//! Adapter implementing `bak_mcp::BakService` directly over synchronous `ops.rs`.
+//! Adapter implementing `bak_mcp::BakService` directly over delivery-agnostic use cases in `ops.rs`.
 
 use std::sync::Arc;
 
+use bak_core::SnapshotReason;
 use bak_mcp::{
     BakService, DiffData as McpDiffData, DiffRequest, DiffStatusDto, FileDiffDto, LastSnapshotDto,
     ListData as McpListData, ListRequest, McpConfig, RestoreActionDto,
@@ -12,14 +13,15 @@ use bak_mcp::{
 };
 
 use crate::app::AppContext;
-use crate::cli::{DiffArgs, ListArgs, ReasonArg, RestoreArgs, SnapArgs};
-use crate::ops;
-use crate::wire::{
-    CliError, DiffData, ErrorCode, ListData, RestoreData, SnapData, StatusData, WireDiffStatus,
-    WireReason, WireRestoreAction, WireRestorePhase, WireSchedulerBackend, WireStatusState,
+use crate::ops::{
+    self, DiffInput, DiffOutcome, DiffStatusOutcome, DiffTargetInput, ListInput, ListOutcome,
+    RestoreActionOutcome, RestoreConfirmInput, RestoreOutcome, RestorePhaseOutcome,
+    RestorePreviewInput, SchedulerBackendOutcome, SnapInput, SnapOutcome, StatusOutcome,
+    StatusStateOutcome,
 };
+use crate::wire::{CliError, ErrorCode};
 
-/// Synchronous [`BakService`] implementation delegating every operation to `ops.rs`.
+/// Synchronous [`BakService`] implementation delegating every operation to `ops.rs` use cases.
 pub(crate) struct CliBakService {
     ctx: AppContext,
 }
@@ -44,18 +46,17 @@ pub(crate) fn run_mcp(ctx: AppContext, allow_restore: bool) -> Result<(), bak_mc
 
 impl BakService for CliBakService {
     fn status(&self) -> Result<McpStatusData, ServiceError> {
-        let out = ops::run_status(&self.ctx).map_err(map_cli_error)?;
+        let out = ops::use_case_status(&self.ctx).map_err(map_cli_error)?;
         Ok(map_status(out.data))
     }
 
     fn list(&self, req: ListRequest) -> Result<McpListData, ServiceError> {
-        let out = ops::run_list(
+        let out = ops::use_case_list(
             &self.ctx,
-            &ListArgs {
+            &ListInput {
                 limit: req.limit,
                 cursor: req.cursor,
                 agent: req.agent,
-                json: true,
             },
         )
         .map_err(map_cli_error)?;
@@ -63,34 +64,34 @@ impl BakService for CliBakService {
     }
 
     fn diff(&self, req: DiffRequest) -> Result<McpDiffData, ServiceError> {
-        let out = ops::run_diff(
+        let out = ops::use_case_diff(
             &self.ctx,
-            &DiffArgs {
-                from: req.from.map(|r| r.as_str().to_owned()),
-                to: Some(match req.to {
-                    SnapshotRef::Live => "live".to_owned(),
-                    SnapshotRef::Snapshot(id) => id.as_str().to_owned(),
-                }),
+            &DiffInput {
+                from: req
+                    .from
+                    .map(|r| DiffTargetInput::Snapshot(r.as_str().to_owned())),
+                to: match req.to {
+                    SnapshotRef::Live => DiffTargetInput::Live,
+                    SnapshotRef::Snapshot(id) => DiffTargetInput::Snapshot(id.as_str().to_owned()),
+                },
                 path: req.path.map(|p| p.as_str().to_owned()),
-                stat: req.stat_only,
+                stat_only: req.stat_only,
                 max_lines: req.max_lines,
                 show_secrets: false,
-                json: true,
+                interactive_tty: false,
             },
-            true,
         )
         .map_err(map_cli_error)?;
         Ok(map_diff(out.data))
     }
 
     fn snap(&self, req: SnapRequest) -> Result<McpSnapData, ServiceError> {
-        let out = ops::run_snap(
+        let out = ops::use_case_snap(
             &self.ctx,
-            &SnapArgs {
+            &SnapInput {
                 label: req.label,
-                reason: ReasonArg::Manual,
+                reason: SnapshotReason::Manual,
                 if_changed: req.if_changed,
-                json: true,
             },
         )
         .map_err(map_cli_error)?;
@@ -98,16 +99,13 @@ impl BakService for CliBakService {
     }
 
     fn restore_preview(&self, req: RestorePreviewRequest) -> Result<McpRestoreData, ServiceError> {
-        let out = ops::run_restore(
+        let out = ops::use_case_restore_dry_run(
             &self.ctx,
-            &RestoreArgs {
+            &RestorePreviewInput {
                 snapshot_id: req.snapshot_id.map(|id| id.as_str().to_owned()),
                 paths: req.paths.map_or_else(Vec::new, |ps| {
                     ps.into_iter().map(|p| p.as_str().to_owned()).collect()
                 }),
-                dry_run: true,
-                confirm_token: None,
-                json: true,
             },
         )
         .map_err(map_cli_error)?;
@@ -115,16 +113,14 @@ impl BakService for CliBakService {
     }
 
     fn restore(&self, req: RestoreRequest) -> Result<McpRestoreData, ServiceError> {
-        let out = ops::run_restore(
+        let out = ops::use_case_restore_confirm(
             &self.ctx,
-            &RestoreArgs {
+            &RestoreConfirmInput {
                 snapshot_id: req.snapshot_id.map(|id| id.as_str().to_owned()),
                 paths: req.paths.map_or_else(Vec::new, |ps| {
                     ps.into_iter().map(|p| p.as_str().to_owned()).collect()
                 }),
-                dry_run: false,
-                confirm_token: Some(req.confirm_token),
-                json: true,
+                confirm_token: req.confirm_token,
             },
         )
         .map_err(map_cli_error)?;
@@ -149,23 +145,23 @@ fn map_cli_error(err: CliError) -> ServiceError {
     ServiceError::new(code, err.message, err.retryable, err.hint)
 }
 
-const fn map_reason(r: WireReason) -> SnapshotReasonDto {
+const fn map_reason(r: SnapshotReason) -> SnapshotReasonDto {
     match r {
-        WireReason::Manual => SnapshotReasonDto::Manual,
-        WireReason::Scheduled => SnapshotReasonDto::Scheduled,
-        WireReason::Hook => SnapshotReasonDto::Hook,
-        WireReason::PreRestore => SnapshotReasonDto::PreRestore,
-        WireReason::PreExport => SnapshotReasonDto::PreExport,
+        SnapshotReason::Manual => SnapshotReasonDto::Manual,
+        SnapshotReason::Scheduled => SnapshotReasonDto::Scheduled,
+        SnapshotReason::Hook => SnapshotReasonDto::Hook,
+        SnapshotReason::PreRestore => SnapshotReasonDto::PreRestore,
+        SnapshotReason::PreExport => SnapshotReasonDto::PreExport,
     }
 }
 
-fn map_status(data: StatusData) -> McpStatusData {
+fn map_status(data: StatusOutcome) -> McpStatusData {
     McpStatusData {
         state: match data.state {
-            WireStatusState::Clean => StatusStateDto::Clean,
-            WireStatusState::Drifted => StatusStateDto::Drifted,
-            WireStatusState::Uninitialized => StatusStateDto::Uninitialized,
-            WireStatusState::Degraded => StatusStateDto::Degraded,
+            StatusStateOutcome::Clean => StatusStateDto::Clean,
+            StatusStateOutcome::Drifted => StatusStateDto::Drifted,
+            StatusStateOutcome::Uninitialized => StatusStateDto::Uninitialized,
+            StatusStateOutcome::Degraded => StatusStateDto::Degraded,
         },
         tracked_agents: data.tracked_agents,
         drifted_count: data.drifted_count,
@@ -180,10 +176,10 @@ fn map_status(data: StatusData) -> McpStatusData {
         scheduler: SchedulerStatusDto {
             installed: data.scheduler.installed,
             backend: match data.scheduler.backend {
-                WireSchedulerBackend::SystemdUser => SchedulerBackendDto::SystemdUser,
-                WireSchedulerBackend::Launchd => SchedulerBackendDto::Launchd,
-                WireSchedulerBackend::TaskScheduler => SchedulerBackendDto::TaskScheduler,
-                WireSchedulerBackend::None => SchedulerBackendDto::None,
+                SchedulerBackendOutcome::SystemdUser => SchedulerBackendDto::SystemdUser,
+                SchedulerBackendOutcome::Launchd => SchedulerBackendDto::Launchd,
+                SchedulerBackendOutcome::TaskScheduler => SchedulerBackendDto::TaskScheduler,
+                SchedulerBackendOutcome::None => SchedulerBackendDto::None,
             },
             interval_seconds: data.scheduler.interval_seconds,
             last_run_at: data.scheduler.last_run_at,
@@ -197,7 +193,7 @@ fn map_status(data: StatusData) -> McpStatusData {
     }
 }
 
-fn map_snap(data: SnapData) -> McpSnapData {
+fn map_snap(data: SnapOutcome) -> McpSnapData {
     McpSnapData {
         created: data.created,
         reason: map_reason(data.reason),
@@ -208,7 +204,7 @@ fn map_snap(data: SnapData) -> McpSnapData {
     }
 }
 
-fn map_list(data: ListData) -> McpListData {
+fn map_list(data: ListOutcome) -> McpListData {
     McpListData {
         limit: data.limit,
         next_cursor: data.next_cursor,
@@ -230,7 +226,7 @@ fn map_list(data: ListData) -> McpListData {
     }
 }
 
-fn map_diff(data: DiffData) -> McpDiffData {
+fn map_diff(data: DiffOutcome) -> McpDiffData {
     McpDiffData {
         from: data.from,
         to: data.to,
@@ -244,12 +240,12 @@ fn map_diff(data: DiffData) -> McpDiffData {
                 path: f.path,
                 agent: f.agent,
                 status: match f.status {
-                    WireDiffStatus::Added => DiffStatusDto::Added,
-                    WireDiffStatus::Removed => DiffStatusDto::Removed,
-                    WireDiffStatus::Modified => DiffStatusDto::Modified,
-                    WireDiffStatus::TypeChanged => DiffStatusDto::TypeChanged,
-                    WireDiffStatus::SkippedCredential => DiffStatusDto::SkippedCredential,
-                    WireDiffStatus::Unchanged => DiffStatusDto::Unchanged,
+                    DiffStatusOutcome::Added => DiffStatusDto::Added,
+                    DiffStatusOutcome::Removed => DiffStatusDto::Removed,
+                    DiffStatusOutcome::Modified => DiffStatusDto::Modified,
+                    DiffStatusOutcome::TypeChanged => DiffStatusDto::TypeChanged,
+                    DiffStatusOutcome::SkippedCredential => DiffStatusDto::SkippedCredential,
+                    DiffStatusOutcome::Unchanged => DiffStatusDto::Unchanged,
                 },
                 binary: f.binary,
                 redacted: f.redacted,
@@ -263,11 +259,11 @@ fn map_diff(data: DiffData) -> McpDiffData {
     }
 }
 
-fn map_restore(data: RestoreData) -> McpRestoreData {
+fn map_restore(data: RestoreOutcome) -> McpRestoreData {
     McpRestoreData {
         phase: match data.phase {
-            WireRestorePhase::Preview => RestorePhaseDto::Preview,
-            WireRestorePhase::Applied => RestorePhaseDto::Applied,
+            RestorePhaseOutcome::Preview => RestorePhaseDto::Preview,
+            RestorePhaseOutcome::Applied => RestorePhaseDto::Applied,
         },
         target_snapshot_id: data.target_snapshot_id,
         confirm_token: data.confirm_token,
@@ -281,11 +277,11 @@ fn map_restore(data: RestoreData) -> McpRestoreData {
             .map(|f| RestoreFileDto {
                 path: f.path,
                 action: match f.action {
-                    WireRestoreAction::Restore => RestoreActionDto::Restore,
-                    WireRestoreAction::Delete => RestoreActionDto::Delete,
-                    WireRestoreAction::Create => RestoreActionDto::Create,
-                    WireRestoreAction::SkipCredential => RestoreActionDto::SkipCredential,
-                    WireRestoreAction::Unchanged => RestoreActionDto::Unchanged,
+                    RestoreActionOutcome::Restore => RestoreActionDto::Restore,
+                    RestoreActionOutcome::Delete => RestoreActionDto::Delete,
+                    RestoreActionOutcome::Create => RestoreActionDto::Create,
+                    RestoreActionOutcome::SkipCredential => RestoreActionDto::SkipCredential,
+                    RestoreActionOutcome::Unchanged => RestoreActionDto::Unchanged,
                 },
                 is_credential: f.is_credential,
             })

@@ -430,7 +430,6 @@ pub(crate) enum WireStatusState {
     /// No snapshots exist yet.
     Uninitialized,
     /// Store or scheduler requires attention.
-    #[expect(dead_code, reason = "part of frozen wire/v1 status schema enum")]
     Degraded,
 }
 
@@ -636,7 +635,6 @@ pub(crate) enum WireRestoreAction {
     /// Replace an existing live entry.
     Restore,
     /// Remove a live entry created after the target snapshot.
-    #[expect(dead_code, reason = "part of frozen wire/v1 restore schema enum")]
     Delete,
     /// Recreate a missing live entry.
     Create,
