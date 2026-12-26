@@ -814,6 +814,25 @@ pub(crate) struct HookSnippetWire {
     pub(crate) snippet: String,
 }
 
+/// Payload for `bak init --json`.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct InitData {
+    /// True when no store/scheduler mutations occurred.
+    pub(crate) dry_run: bool,
+    /// Detected agent harness identifiers.
+    pub(crate) detected_agents: Vec<String>,
+    /// Whether the CAS store directory exists.
+    pub(crate) store_ready: bool,
+    /// Scheduler outcome (`installed`, `already-installed`, or `skipped`).
+    pub(crate) scheduler_action: &'static str,
+    /// Read-only hook configuration snippets for detected agents.
+    pub(crate) hook_snippets: Vec<HookSnippetWire>,
+    /// Read-only MCP client snippet.
+    pub(crate) mcp_snippet: String,
+    /// Non-fatal warnings surfaced during onboarding.
+    pub(crate) warnings: Vec<String>,
+}
+
 /// Payload for `bak config --json`.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ConfigData {

@@ -609,7 +609,7 @@ fn hook_error_response(fail_closed: bool, message: &str) -> (HookDecision, u8) {
     }
 }
 
-fn build_hook_snippet(agent: HookAgent) -> HookSnippetWire {
+pub(crate) fn build_hook_snippet(agent: HookAgent) -> HookSnippetWire {
     let id = hook_agent_id(agent);
     let (target_path, snippet) = match agent {
         HookAgent::Claude => (

@@ -1144,3 +1144,35 @@ fn doctor_should_report_silent_data_loss_checks_without_leaking_commands() {
     assert!(!raw_out.contains("SENSITIVE_CMD_ARG"));
     assert!(!raw_out.contains("Edit, Write"));
 }
+
+#[test]
+fn init_dry_run_and_json_stay_readonly_and_match_schema() {
+    let env = IsolatedEnv::new();
+    fs::create_dir_all(&env.claude_dir).unwrap();
+    let cfg = env.claude_dir.join("settings.json");
+    fs::write(&cfg, r#"{"ok":true}"#).unwrap();
+
+    let out = env.cmd().args(["init", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let json = parse_json(&out.stdout);
+    assert_envelope(&json, "init", true);
+    assert_eq!(json["data"]["dry_run"], true);
+    assert_eq!(json["data"]["store_ready"], false);
+    assert_eq!(json["data"]["scheduler_action"], "skipped");
+    assert!(!env.store_dir.exists());
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), r#"{"ok":true}"#);
+
+    let schema: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/v1/init.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let required = schema["$defs"]["data"]["required"].as_array().unwrap();
+    let data = json["data"].as_object().unwrap();
+    assert_eq!(data.len(), required.len());
+    for key in required {
+        assert!(data.contains_key(key.as_str().unwrap()));
+    }
+}

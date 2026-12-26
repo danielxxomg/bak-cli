@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/init.schema.json",
+  "title": "bak init --json response",
+  "description": "Wire contract for non-destructive `bak init --json` onboarding wizard.",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "init"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "dry_run",
+        "detected_agents",
+        "store_ready",
+        "scheduler_action",
+        "hook_snippets",
+        "mcp_snippet",
+        "warnings"
+      ],
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "detected_agents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "store_ready": {
+          "type": "boolean"
+        },
+        "scheduler_action": {
+          "type": "string",
+          "enum": [
+            "installed",
+            "already-installed",
+            "skipped"
+          ]
+        },
+        "hook_snippets": {
+          "type": "array",
+          "items": {
+            "$ref": "hook.schema.json#/$defs/snippet"
+          }
+        },
+        "mcp_snippet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

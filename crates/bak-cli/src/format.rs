@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 
 use crate::wire::{
-    ConfigData, DiffData, DoctorData, ExportData, HookInfoData, ListData, RestoreData,
+    ConfigData, DiffData, DoctorData, ExportData, HookInfoData, InitData, ListData, RestoreData,
     ScheduleData, SnapData, StatusData, WireCheckStatus, WireDiffStatus, WireRestoreAction,
     WireRestorePhase, WireSchedulerBackend, WireStatusState,
 };
@@ -291,6 +291,36 @@ pub(crate) fn write_hook_info(
         )?;
     }
     Ok(())
+}
+
+/// Formats `bak init` onboarding output for terminals.
+///
+/// # Errors
+///
+/// Returns [`io::Error`] if writing fails.
+pub(crate) fn write_init(out: &mut (impl Write + ?Sized), data: &InitData) -> io::Result<()> {
+    writeln!(
+        out,
+        "init: dry_run={} store_ready={} scheduler={}",
+        data.dry_run, data.store_ready, data.scheduler_action
+    )?;
+    writeln!(
+        out,
+        "agents: {}",
+        if data.detected_agents.is_empty() {
+            "(none detected)".to_owned()
+        } else {
+            data.detected_agents.join(", ")
+        }
+    )?;
+    for snippet in &data.hook_snippets {
+        writeln!(
+            out,
+            "[hook {} -> {}]\n{}",
+            snippet.agent, snippet.target_path, snippet.snippet
+        )?;
+    }
+    writeln!(out, "[mcp]\n{}", data.mcp_snippet)
 }
 
 /// Formats `bak config` for terminal output.

@@ -24,8 +24,8 @@ use crate::wire::{CliError, CommandOutput, ErrorCode};
 
 pub(crate) use admin::{
     ConfigAction, ConfigInput, HookAgent, HookEventInput, HookInfoInput, ScheduleAction,
-    ScheduleInput, use_case_config, use_case_doctor, use_case_hook_event, use_case_hook_info,
-    use_case_schedule,
+    ScheduleInput, build_hook_snippet, use_case_config, use_case_doctor, use_case_hook_event,
+    use_case_hook_info, use_case_schedule,
 };
 pub(crate) use bundle::{ExportInput, ImportInput, use_case_export, use_case_import};
 pub(crate) use diff::use_case_diff;

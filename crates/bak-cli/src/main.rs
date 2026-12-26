@@ -8,6 +8,7 @@ mod cli;
 mod collect;
 mod doctor_checks;
 mod format;
+mod init;
 #[cfg(feature = "mcp")]
 mod mcp_adapter;
 mod ops;
@@ -257,6 +258,32 @@ fn dispatch(cli: Cli) -> ExitCode {
             Ok(ops::use_case_doctor(&ctx, now_unix)),
             |out, data| format::write_doctor(out, data),
         ),
+        Command::Init(args) => {
+            use std::io::IsTerminal as _;
+            let (interval, interval_seconds) = map_interval(args.interval);
+            let exe = std::env::current_exe().ok();
+            let exe_str = exe.as_deref().and_then(|p| p.to_str());
+            let scheduler = bak_os::NativeScheduler::for_paths(&ctx.paths);
+            let interactive_tty = !args.json
+                && !args.dry_run
+                && io::stdin().is_terminal()
+                && io::stderr().is_terminal();
+            let input = init::InitInput {
+                dry_run: args.dry_run,
+                yes: args.yes,
+                json: args.json,
+                interval,
+                interval_seconds,
+                slug: args.slug,
+                interactive_tty,
+            };
+            finish(
+                "init",
+                args.json,
+                init::run_init(&ctx, &input, &scheduler, exe_str),
+                |out, data| format::write_init(out, data),
+            )
+        }
         #[cfg(feature = "mcp")]
         Command::Mcp(args) => match mcp_adapter::run_mcp(ctx, args.allow_restore) {
             Ok(()) => ExitCode::SUCCESS,
@@ -435,6 +462,7 @@ fn infer_json_command(raw_args: &[String]) -> &'static str {
         Some("export") => "export",
         Some("import") => "import",
         Some("doctor") => "doctor",
+        Some("init") => "init",
         Some("schedule") => "schedule",
         Some("hook") => "hook",
         Some("config") => "config",
