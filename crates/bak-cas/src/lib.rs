@@ -27,7 +27,8 @@ pub use ops::{
     DebounceStatus, RESTORE_TOKEN_TTL_SECONDS, RestoreApplied, RestoreFileAction, RestorePreview,
     RestorePreviewFile, SnapshotInputEntry, SnapshotOutcome, SnapshotRequest, apply_restore,
     check_debounce, compute_live_fingerprint, compute_snapshot_id, create_snapshot,
-    format_rfc3339_utc, format_utc_timestamp, preview_restore, sha256_bytes, undo_latest_restore,
+    find_latest_pre_restore_snapshot, format_rfc3339_utc, format_utc_timestamp, preview_restore,
+    sha256_bytes, undo_latest_restore,
 };
 pub use scanner::{LightweightScanner, ScanFinding};
 pub use store::{

@@ -8,8 +8,8 @@ use bak_cas::{
     AgeCipher, DEFAULT_MAX_BUNDLE_BYTES, FileDiff, FlatCasStore, LightweightScanner,
     MAX_DIFF_PAYLOAD_BYTES, RESTORE_TOKEN_TTL_SECONDS, SnapshotInputEntry, SnapshotOutcome,
     SnapshotRequest, cap_diff_payload, compute_live_fingerprint, create_snapshot,
-    diff_bytes_with_policy, export_encrypted_bundle, export_plain_dir, format_rfc3339_utc,
-    import_encrypted_bundle, sha256_bytes,
+    diff_bytes_with_policy, export_encrypted_bundle, export_plain_dir,
+    find_latest_pre_restore_snapshot, format_rfc3339_utc, import_encrypted_bundle, sha256_bytes,
 };
 use bak_core::{
     AppConfig, BlobDigest, CanonicalRelPath, CaseFoldKey, CleanScanProof, CredentialExportAck,
@@ -1047,7 +1047,7 @@ pub(crate) fn run_undo(
         SnapshotId::parse(&record.snapshot_id)
             .map_err(|err| CliError::validation(format!("undo snapshot id: {err}")))?
     } else {
-        find_latest_pre_restore_id(&store, ctx.fs)?.ok_or_else(|| {
+        find_latest_pre_restore_snapshot(&store, &ctx.fs)?.ok_or_else(|| {
             CliError::env_missing(
                 "undo: no pre-restore safety snapshot found",
                 Some("run `bak restore` first to create a pre-restore safety snapshot".to_owned()),
@@ -2682,13 +2682,12 @@ fn capture_safety_snapshot_multi(
                 mtime_unix,
             } => {
                 let digest = sha256_bytes(&bytes);
-                safety_inputs.push(SnapshotInputEntry {
-                    path: path.clone(),
-                    kind: EntryKind::Regular,
+                safety_inputs.push(SnapshotInputEntry::regular(
+                    path.clone(),
+                    bytes.to_vec(),
                     mode,
                     mtime_unix,
-                    bytes: Some(bytes.to_vec()),
-                });
+                ));
                 rollback.push(RollbackEntry::Regular { path, digest, mode });
             }
             LiveState::Symlink {
@@ -2696,15 +2695,12 @@ fn capture_safety_snapshot_multi(
                 mode,
                 mtime_unix,
             } => {
-                safety_inputs.push(SnapshotInputEntry {
-                    path: path.clone(),
-                    kind: EntryKind::Symlink {
-                        target: target.clone(),
-                    },
+                safety_inputs.push(SnapshotInputEntry::symlink(
+                    path.clone(),
+                    target.clone(),
                     mode,
                     mtime_unix,
-                    bytes: None,
-                });
+                ));
                 rollback.push(RollbackEntry::Symlink { path, target });
             }
         }
@@ -3895,27 +3891,6 @@ fn resolve_target_snapshot_id(
         .next()
         .map(|m| m.snapshot_id)
         .ok_or_else(|| CliError::env_missing("restore: no snapshots exist in store", None))
-}
-
-fn find_latest_pre_restore_id(
-    store: &FlatCasStore,
-    fs: OsFs,
-) -> Result<Option<SnapshotId>, CliError> {
-    let mut cursor: Option<String> = None;
-    loop {
-        let page = store.list_manifests(&fs, 200, cursor.as_deref())?;
-        if let Some(found) = page
-            .manifests
-            .into_iter()
-            .find(|m| m.reason == SnapshotReason::PreRestore)
-        {
-            return Ok(Some(found.snapshot_id));
-        }
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => return Ok(None),
-        }
-    }
 }
 
 fn parse_path_filter(raw_paths: &[String]) -> Result<Option<Vec<CanonicalRelPath>>, CliError> {
