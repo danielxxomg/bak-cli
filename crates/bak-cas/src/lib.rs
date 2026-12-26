@@ -14,7 +14,8 @@ pub use bak_core::VERSION;
 pub use bundle::{
     BUNDLE_FORMAT_VERSION, BUNDLE_MAGIC, DEFAULT_MAX_BUNDLE_BYTES, EncryptedBundleMeta,
     ImportedBundle, MAX_BUNDLE_HEADER_BYTES, StagedImportEntry, export_encrypted_bundle,
-    export_plain_dir, import_encrypted_bundle, import_encrypted_bundle_bytes,
+    export_encrypted_bundle_with_platform, export_plain_dir, import_encrypted_bundle,
+    import_encrypted_bundle_bytes,
 };
 pub use cipher::{AgeCipher, generate_pq_keypair};
 pub use config_io::{load_config, save_config};

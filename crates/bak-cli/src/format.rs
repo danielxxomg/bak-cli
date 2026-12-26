@@ -3,9 +3,9 @@
 use std::io::{self, Write};
 
 use crate::wire::{
-    ConfigData, DiffData, DoctorData, ExportData, HookInfoData, InitData, ListData, RestoreData,
-    ScheduleData, SnapData, StatusData, WireCheckStatus, WireDiffStatus, WireRestoreAction,
-    WireRestorePhase, WireSchedulerBackend, WireStatusState,
+    ConfigData, DiffData, DoctorData, ExportData, HookInfoData, ImportData, InitData, ListData,
+    RestoreData, ScheduleData, SnapData, StatusData, WireCheckStatus, WireDiffStatus,
+    WireRestoreAction, WireRestorePhase, WireSchedulerBackend, WireStatusState,
 };
 
 /// Prints non-fatal warnings to stderr in human mode.
@@ -289,6 +289,57 @@ pub(crate) fn write_hook_info(
             "\n--- {} ({}) ---\n{}",
             snippet.agent, snippet.target_path, snippet.snippet
         )?;
+    }
+    Ok(())
+}
+
+/// Formats `bak import` preview/applied output for terminals.
+///
+/// # Errors
+///
+/// Returns [`io::Error`] if writing fails.
+pub(crate) fn write_import(out: &mut (impl Write + ?Sized), data: &ImportData) -> io::Result<()> {
+    if let (Some(src), Some(dst)) = (&data.source_platform, &data.target_platform) {
+        writeln!(out, "remap: {src} -> {dst}")?;
+    }
+    if let Some(ref agents) = data.filtered_agents {
+        writeln!(out, "agents: {}", agents.join(", "))?;
+    }
+    match data.phase {
+        WireRestorePhase::Preview => {
+            writeln!(
+                out,
+                "preview for bundle snapshot {}",
+                data.target_snapshot_id
+            )?;
+            if let Some(ref token) = data.confirm_token {
+                writeln!(out, "confirm_token: {token}")?;
+            }
+        }
+        WireRestorePhase::Applied => {
+            writeln!(
+                out,
+                "imported {} file(s) from bundle snapshot {}",
+                data.restored_count, data.target_snapshot_id
+            )?;
+            if let Some(ref safety) = data.safety_snapshot_id {
+                writeln!(out, "safety_snapshot_id: {safety}")?;
+            }
+        }
+    }
+    for file in &data.files {
+        let action = match file.action {
+            WireRestoreAction::Restore => "restore",
+            WireRestoreAction::Delete => "delete",
+            WireRestoreAction::Create => "create",
+            WireRestoreAction::SkipCredential => "skip_credential",
+            WireRestoreAction::Unchanged => "unchanged",
+        };
+        if let Some(ref mapped) = file.mapped_target {
+            writeln!(out, "  {action:<15} {} -> {mapped}", file.path)?;
+        } else {
+            writeln!(out, "  {action:<15} {}", file.path)?;
+        }
     }
     Ok(())
 }

@@ -245,12 +245,13 @@ fn dispatch(cli: Cli) -> ExitCode {
                 include_credentials: args.include_credentials,
                 dry_run: args.dry_run,
                 confirm_token: args.confirm_token,
+                agents: args.agents,
             };
             finish(
                 "import",
                 args.json,
                 ops::use_case_import(&ctx, &input, &cipher, now_unix),
-                |out, data| format::write_restore(out, data),
+                |out, data| format::write_import(out, data),
             )
         }
         Command::Doctor(args) => finish(

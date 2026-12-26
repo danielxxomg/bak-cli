@@ -227,6 +227,54 @@ pub(crate) fn agent_for_path(canonical_path: &CanonicalRelPath) -> Option<&'stat
     None
 }
 
+fn best_mapped_root(paths: &EnvPaths, canonical_path: &CanonicalRelPath) -> Option<MappedRoot> {
+    let key = canonical_path.case_fold_key();
+    let mut best: Option<(usize, MappedRoot)> = None;
+    for root in mapped_roots(paths) {
+        let prefix = root.canonical_prefix.to_lowercase();
+        let prefix_with_slash = format!("{prefix}/");
+        if key.as_str().starts_with(&prefix_with_slash) {
+            let score = prefix.len();
+            if best.as_ref().is_none_or(|(best_len, _)| score > *best_len) {
+                best = Some((score, root));
+            }
+        }
+    }
+    best.map(|(_, root)| root)
+}
+
+/// Returns the owning agent harness ID for `canonical_path` using longest-prefix match.
+#[must_use]
+pub(crate) fn agent_for_canonical_path(
+    paths: &EnvPaths,
+    canonical_path: &CanonicalRelPath,
+) -> Option<&'static str> {
+    if canonical_path.case_fold_key().as_str() == CLAUDE_STATE_FILE {
+        return Some("claude");
+    }
+    best_mapped_root(paths, canonical_path).map(|root| root.agent)
+}
+
+/// Formats a redacted placeholder remap target (`{{HOME}}/...`, `{{CONFIG}}/...`, `{{DATA}}/...`)
+/// without exposing usernames or absolute host directories.
+#[must_use]
+pub(crate) fn placeholder_target_for_path(
+    paths: &EnvPaths,
+    canonical_path: &CanonicalRelPath,
+) -> String {
+    let Some(loc) = resolve_live_location(paths, canonical_path) else {
+        return format!("{{{{HOME}}}}/{}", canonical_path.as_str());
+    };
+    let root_tag = if loc.base_dir == paths.config_root {
+        "{{CONFIG}}"
+    } else if loc.base_dir == paths.data_root {
+        "{{DATA}}"
+    } else {
+        "{{HOME}}"
+    };
+    format!("{root_tag}/{}", loc.rel_path.as_str())
+}
+
 /// Resolves a canonical relative path back to its physical `(base_dir, rel_path)` root.
 #[must_use]
 pub(crate) fn resolve_live_location(
@@ -240,20 +288,7 @@ pub(crate) fn resolve_live_location(
         });
     }
 
-    let key = canonical_path.case_fold_key();
-    let mut best: Option<(usize, MappedRoot)> = None;
-    for root in mapped_roots(paths) {
-        let prefix = root.canonical_prefix.to_lowercase();
-        let prefix_with_slash = format!("{prefix}/");
-        if key.as_str().starts_with(&prefix_with_slash) {
-            let score = prefix.len();
-            if best.as_ref().is_none_or(|(best_len, _)| score > *best_len) {
-                best = Some((score, root));
-            }
-        }
-    }
-
-    if let Some((_, root)) = best {
+    if let Some(root) = best_mapped_root(paths, canonical_path) {
         let suffix =
             strip_prefix_case_insensitive(canonical_path.as_str(), &root.canonical_prefix)?;
         let physical_rel_str = if root.rel_base.is_empty() {

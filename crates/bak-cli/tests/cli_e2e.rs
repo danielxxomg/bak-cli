@@ -1272,3 +1272,69 @@ fn export_to_dir_writes_immutable_encrypted_bundle_and_sha256_sidecar() {
         );
     }
 }
+
+#[test]
+fn restore_json_preserves_exact_wire_v1_keys_and_import_rejects_unknown_agent() {
+    let env = IsolatedEnv::new();
+    env.write_opencode(r#"{"theme":"nord"}"#);
+    assert_eq!(
+        env.cmd()
+            .args(["snap", "--json"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(0)
+    );
+
+    let preview = env
+        .cmd()
+        .args(["restore", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(preview.status.code(), Some(0));
+    let json = parse_json(&preview.stdout);
+    assert_envelope(&json, "restore", true);
+    let mut keys: Vec<&str> = json["data"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "confirm_token",
+            "expires_at",
+            "files",
+            "phase",
+            "restored_count",
+            "safety_snapshot_id",
+            "skipped_credential_count",
+            "target_snapshot_id",
+            "warnings",
+        ]
+    );
+    let mut file_keys: Vec<&str> = json["data"]["files"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    file_keys.sort_unstable();
+    assert_eq!(file_keys, vec!["action", "is_credential", "path"]);
+
+    let bad_agent = env
+        .cmd()
+        .args([
+            "import",
+            "missing.age",
+            "--agent",
+            "nonexistent-agent",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_agent.status.code(), Some(2));
+}

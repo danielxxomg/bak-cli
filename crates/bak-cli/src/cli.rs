@@ -236,6 +236,9 @@ pub(crate) struct ImportArgs {
     /// Explicitly allow importing credential-flagged entries from the bundle.
     #[arg(long)]
     pub(crate) include_credentials: bool,
+    /// Restrict import to one or more agent harness slugs (repeatable).
+    #[arg(long = "agent")]
+    pub(crate) agents: Vec<String>,
     /// Decrypt, verify, and emit a preview token without modifying live files.
     #[arg(long)]
     pub(crate) dry_run: bool,

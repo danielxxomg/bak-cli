@@ -11,25 +11,27 @@ use std::path::{Path, PathBuf};
 
 use bak_cas::{
     DEFAULT_MAX_BUNDLE_BYTES, FlatCasStore, LightweightScanner, RESTORE_TOKEN_TTL_SECONDS,
-    SnapshotRequest, compute_live_fingerprint, create_snapshot, export_encrypted_bundle,
-    export_plain_dir, format_rfc3339_utc, import_encrypted_bundle, sha256_bytes,
+    SnapshotRequest, compute_live_fingerprint, create_snapshot,
+    export_encrypted_bundle_with_platform, export_plain_dir, format_rfc3339_utc,
+    import_encrypted_bundle, sha256_bytes,
 };
 use bak_core::{
     AppConfig, BlobDigest, BundleCipher, CanonicalRelPath, CaseFoldKey, CleanScanProof,
     CredentialExportAck, DecryptionSpec, EncryptionSpec, EntryKind, EntryMeta, ExportEntry,
-    ExportPlan, FsError, ImportLimits, RestoreToken, SafeFs, SecretBytes, SensitivityClass,
-    SnapshotId, SnapshotReason, SymlinkPolicy, classify_path,
+    ExportPlan, FsError, HARNESS_SPECS, ImportLimits, OsPlatform, RestorePlan, RestoreTarget,
+    RestoreToken, SafeFs, SecretBytes, SensitivityClass, SnapshotId, SnapshotReason, SymlinkPolicy,
+    classify_path,
 };
 use bak_os::OsFs;
 use zeroize::Zeroizing;
 
 use crate::app::AppContext;
 use crate::collect::{
-    PendingTokenRecord, collect_authored_entries, consume_pending_token, find_pending_token,
-    read_live_state, save_pending_token,
+    PendingTokenRecord, agent_for_canonical_path, collect_authored_entries, consume_pending_token,
+    find_pending_token, placeholder_target_for_path, read_live_state, save_pending_token,
 };
 use crate::wire::{
-    CliError, CommandOutput, ErrorCode, ExportData, RestoreData, RestoreFileWire, WireRestorePhase,
+    CliError, CommandOutput, ErrorCode, ExportData, ImportData, ImportFileWire, WireRestorePhase,
 };
 
 /// Delivery-agnostic input for `bak export`.
@@ -72,6 +74,8 @@ pub(crate) struct ImportInput {
     pub(crate) dry_run: bool,
     /// One-time preview confirmation token.
     pub(crate) confirm_token: Option<String>,
+    /// Optional agent harness slugs restricting imported entries.
+    pub(crate) agents: Vec<String>,
 }
 
 /// Executes `bak export` with double-locked credential protection and mandatory encryption.
@@ -174,8 +178,9 @@ pub(crate) fn use_case_export(
     let sealed = seal_export_plan(&prepared, spec, include_creds, input)?;
     let (out_root, out_rel, to_filename) =
         resolve_export_destination(&ctx.fs, input, &prepared.snapshot_id, now_unix)?;
+    let platform_tag = platform_str(ctx.paths.platform);
     let meta = match sealed {
-        SealedExportPlan::Excluded(plan) => export_encrypted_bundle(
+        SealedExportPlan::Excluded(plan) => export_encrypted_bundle_with_platform(
             &store,
             &ctx.fs,
             &out_root,
@@ -184,8 +189,9 @@ pub(crate) fn use_case_export(
             cipher,
             now_unix,
             DEFAULT_MAX_BUNDLE_BYTES,
+            Some(platform_tag),
         )?,
-        SealedExportPlan::Included(plan) => export_encrypted_bundle(
+        SealedExportPlan::Included(plan) => export_encrypted_bundle_with_platform(
             &store,
             &ctx.fs,
             &out_root,
@@ -194,6 +200,7 @@ pub(crate) fn use_case_export(
             cipher,
             now_unix,
             DEFAULT_MAX_BUNDLE_BYTES,
+            Some(platform_tag),
         )?,
     };
 
@@ -551,8 +558,9 @@ pub(crate) fn use_case_import(
     input: &ImportInput,
     cipher: &impl BundleCipher,
     now_unix: i64,
-) -> Result<CommandOutput<RestoreData>, CliError> {
+) -> Result<CommandOutput<ImportData>, CliError> {
     let config = ctx.load_config_readonly()?;
+    let filtered_agents = validate_import_agents(&input.agents)?;
     let spec = read_decryption_spec(input)?;
     let (in_root, in_rel) = verify_file_location(&input.path, false)?;
     let imported = import_encrypted_bundle(
@@ -565,14 +573,45 @@ pub(crate) fn use_case_import(
         input.include_credentials,
     )?;
 
-    let store = ctx.ensure_store()?;
-    let mut live_fp_items = Vec::with_capacity(imported.entries.len());
-    let mut live_states = Vec::with_capacity(imported.entries.len());
-    let mut bundle_fp_items = Vec::with_capacity(imported.entries.len());
-    let mut preview_files = Vec::with_capacity(imported.entries.len());
-    let mut symlink_warnings = Vec::new();
+    let selected_entries = if let Some(ref slugs) = filtered_agents {
+        imported
+            .entries
+            .into_iter()
+            .filter(|staged| {
+                agent_for_canonical_path(&ctx.paths, &staged.entry.path)
+                    .is_some_and(|agent| slugs.iter().any(|s| s == agent))
+            })
+            .collect::<Vec<_>>()
+    } else {
+        imported.entries
+    };
+    let selected_paths: Vec<String> = if filtered_agents.is_some() {
+        let mut paths: Vec<String> = selected_entries
+            .iter()
+            .map(|e| e.entry.path.as_str().to_owned())
+            .collect();
+        paths.sort();
+        paths
+    } else {
+        Vec::new()
+    };
 
-    for staged in &imported.entries {
+    let target_platform = platform_str(ctx.paths.platform).to_owned();
+    let source_platform = imported.source_platform;
+
+    let store = ctx.ensure_store()?;
+    let mut live_fp_items = Vec::with_capacity(selected_entries.len());
+    let mut live_states = Vec::with_capacity(selected_entries.len());
+    let mut bundle_fp_items = Vec::with_capacity(selected_entries.len());
+    let mut preview_files = Vec::with_capacity(selected_entries.len());
+    let mut symlink_warnings = Vec::new();
+    let mut foreign_path_hits = 0usize;
+
+    for staged in &selected_entries {
+        if let Some(ref raw) = staged.payload {
+            foreign_path_hits =
+                foreign_path_hits.saturating_add(count_foreign_home_refs(raw, ctx.paths.platform));
+        }
         if let EntryKind::Symlink { ref target } = staged.entry.meta.kind {
             if !is_safe_symlink_target(&ctx.paths, &staged.entry.path, target) {
                 symlink_warnings.push(format!(
@@ -599,10 +638,11 @@ pub(crate) fn use_case_import(
             classify_path(&staged.entry.path, &[]),
             SensitivityClass::Clean
         );
-        preview_files.push(RestoreFileWire {
+        preview_files.push(ImportFileWire {
             path: staged.entry.path.as_str().to_owned(),
             action: restore_action_to_wire(action),
             is_credential,
+            mapped_target: Some(placeholder_target_for_path(&ctx.paths, &staged.entry.path)),
         });
         live_states.push((staged.entry.path.clone(), state));
     }
@@ -610,17 +650,30 @@ pub(crate) fn use_case_import(
     let live_fp = compute_live_fingerprint(&live_fp_items);
     let bundle_fp = compute_live_fingerprint(&bundle_fp_items);
     let mut warnings = Vec::new();
+    if let Some(ref src) = source_platform
+        && src != &target_platform
+    {
+        warnings.push(format!(
+            "cross-OS import remap: {src} -> {target_platform} (using {{{{HOME}}}}/{{{{CONFIG}}}}/{{{{DATA}}}} placeholders)"
+        ));
+    }
+    if foreign_path_hits > 0 {
+        warnings.push(format!(
+            "detected {foreign_path_hits} foreign home-path reference(s) inside file contents (not auto-rewritten)"
+        ));
+    }
     if imported.contains_credentials {
-        let names: Vec<&str> = imported
-            .entries
+        let names: Vec<&str> = selected_entries
             .iter()
             .filter(|e| !matches!(classify_path(&e.entry.path, &[]), SensitivityClass::Clean))
             .map(|e| e.entry.path.as_str())
             .collect();
-        warnings.push(format!(
-            "bundle includes credential files: {}",
-            names.join(", ")
-        ));
+        if !names.is_empty() {
+            warnings.push(format!(
+                "bundle includes credential files: {}",
+                names.join(", ")
+            ));
+        }
     }
 
     if input.dry_run || input.confirm_token.is_none() {
@@ -639,7 +692,7 @@ pub(crate) fn use_case_import(
                 token: token_str.clone(),
                 kind: "import".to_owned(),
                 snapshot_id: imported.snapshot_id.as_str().to_owned(),
-                paths: Vec::new(),
+                paths: selected_paths,
                 live_fingerprint_hex: live_fp.to_hex(),
                 bundle_fingerprint_hex: Some(bundle_fp.to_hex()),
                 created_at_unix: now_unix,
@@ -653,7 +706,7 @@ pub(crate) fn use_case_import(
             "dry-run only: pass --confirm-token {token_str} to apply import"
         ));
         return Ok(CommandOutput::with_warnings(
-            RestoreData {
+            ImportData {
                 phase: WireRestorePhase::Preview,
                 target_snapshot_id: imported.snapshot_id.as_str().to_owned(),
                 confirm_token: Some(token_str),
@@ -663,6 +716,9 @@ pub(crate) fn use_case_import(
                 skipped_credential_count: imported.skipped_credentials.len() as u64,
                 files: preview_files,
                 warnings,
+                source_platform,
+                target_platform: Some(target_platform),
+                filtered_agents,
             },
             env_warnings,
         ));
@@ -681,9 +737,10 @@ pub(crate) fn use_case_import(
     }
     if record.snapshot_id != imported.snapshot_id.as_str()
         || record.bundle_fingerprint_hex.as_deref() != Some(bundle_fp.to_hex().as_str())
+        || record.paths != selected_paths
     {
         return Err(CliError::token_expired(
-            "import: confirmation token does not match bundle contents",
+            "import: confirmation token does not match bundle contents or agent filter",
         ));
     }
     let stored_live_fp = parse_digest_hex(&record.live_fingerprint_hex)?;
@@ -692,6 +749,22 @@ pub(crate) fn use_case_import(
             "import: live config changed after preview",
         ));
     }
+
+    let filtered_plan = if filtered_agents.is_some() {
+        let targets: Vec<RestoreTarget> = selected_entries
+            .iter()
+            .map(|e| RestoreTarget {
+                path: e.entry.path.clone(),
+                kind: e.entry.meta.kind.clone(),
+                digest: e.entry.meta.digest,
+                mode: e.entry.meta.mode,
+            })
+            .collect();
+        RestorePlan::new(imported.snapshot_id.clone(), targets)
+            .map_err(|err| CliError::from(bak_core::CoreError::Restore(err)))?
+    } else {
+        imported.restore_plan
+    };
 
     let _lock = acquire_store_lock(&store, ctx.fs)?;
     let (safety_id, covered_keys, rollback) = capture_safety_snapshot_multi(
@@ -708,8 +781,7 @@ pub(crate) fn use_case_import(
     )
     .map_err(|err| CliError::token_expired(err.to_string()))?;
 
-    let confirmed = imported
-        .restore_plan
+    let confirmed = filtered_plan
         .mark_previewed(token, stored_live_fp)
         .confirm(
             provided,
@@ -721,7 +793,7 @@ pub(crate) fn use_case_import(
         .map_err(|err| CliError::from(bak_core::CoreError::Restore(err)))?;
     let (_, targets) = confirmed.into_apply_targets();
     let payloads: Vec<Option<Zeroizing<Vec<u8>>>> =
-        imported.entries.into_iter().map(|e| e.payload).collect();
+        selected_entries.into_iter().map(|e| e.payload).collect();
     let (applied_count, skipped_symlink_warnings) = apply_targets_with_rollback(
         ctx,
         &store,
@@ -737,7 +809,7 @@ pub(crate) fn use_case_import(
     warnings.extend(skipped_symlink_warnings);
 
     Ok(CommandOutput::with_warnings(
-        RestoreData {
+        ImportData {
             phase: WireRestorePhase::Applied,
             target_snapshot_id: imported.snapshot_id.as_str().to_owned(),
             confirm_token: None,
@@ -747,9 +819,53 @@ pub(crate) fn use_case_import(
             skipped_credential_count: imported.skipped_credentials.len() as u64,
             files: preview_files,
             warnings: warnings.clone(),
+            source_platform,
+            target_platform: Some(target_platform),
+            filtered_agents,
         },
         warnings,
     ))
+}
+
+const fn platform_str(platform: OsPlatform) -> &'static str {
+    match platform {
+        OsPlatform::Linux => "linux",
+        OsPlatform::MacOs => "macos",
+        OsPlatform::Windows => "windows",
+    }
+}
+
+fn validate_import_agents(raw: &[String]) -> Result<Option<Vec<String>>, CliError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let mut normalized = Vec::with_capacity(raw.len());
+    for slug in raw {
+        let lower = slug.trim().to_ascii_lowercase();
+        if !HARNESS_SPECS.iter().any(|spec| spec.id == lower) {
+            return Err(CliError::validation_with_hint(
+                format!("import --agent: unknown agent slug '{lower}'"),
+                "use a supported harness id such as claude, opencode, codex, or gemini",
+            ));
+        }
+        if !normalized.iter().any(|existing| existing == &lower) {
+            normalized.push(lower);
+        }
+    }
+    normalized.sort();
+    Ok(Some(normalized))
+}
+
+fn count_foreign_home_refs(bytes: &[u8], target_platform: OsPlatform) -> usize {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return 0;
+    };
+    let patterns: &[&str] = match target_platform {
+        OsPlatform::Linux => &["/Users/", "C:\\Users\\", "C:/Users/"],
+        OsPlatform::MacOs => &["/home/", "C:\\Users\\", "C:/Users/"],
+        OsPlatform::Windows => &["/home/", "/Users/"],
+    };
+    patterns.iter().map(|pat| text.matches(pat).count()).sum()
 }
 
 /// Executes `bak doctor` (strictly read-only — never creates store dirs or mutates v1).

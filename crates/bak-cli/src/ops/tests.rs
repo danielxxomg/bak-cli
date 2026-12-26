@@ -821,6 +821,7 @@ fn run_import_should_report_applied_count_and_skipped_symlink_warnings() {
             include_credentials: false,
             dry_run: true,
             confirm_token: None,
+            agents: Vec::new(),
         },
         &cipher,
         now,
@@ -837,6 +838,7 @@ fn run_import_should_report_applied_count_and_skipped_symlink_warnings() {
             include_credentials: false,
             dry_run: false,
             confirm_token: Some(token),
+            agents: Vec::new(),
         },
         &cipher,
         now + 1,
@@ -885,4 +887,202 @@ fn export_to_dir_should_refuse_overwrite_at_same_timestamp() {
     let err = use_case_export(&ctx, &input, &cipher, now).unwrap_err();
     assert_eq!(err.code, ErrorCode::ValidationError);
     assert!(err.message.contains("already exists"));
+}
+
+fn build_cross_platform_bundle(
+    cipher: AgeCipher,
+    pk: &str,
+    source_platform: Option<&str>,
+    claude_bytes: &[u8],
+    opencode_bytes: &[u8],
+) -> Vec<u8> {
+    let mut header = serde_json::json!({
+        "format_version": BUNDLE_FORMAT_VERSION,
+        "snapshot_id": "snap_20261225T120000Z_abcdef12",
+        "created_at_unix": 1_766_664_000i64,
+        "contains_credentials": false,
+        "contains_rotating_auth": false,
+        "skipped_credentials": [],
+        "entries": [
+            {
+                "path": ".claude/settings.json",
+                "kind": "regular",
+                "size": claude_bytes.len(),
+                "mode": 0o600u32,
+                "mtime_unix": 1_766_664_000i64,
+                "sha256": sha256_bytes(claude_bytes).to_hex()
+            },
+            {
+                "path": ".config/opencode/opencode.json",
+                "kind": "regular",
+                "size": opencode_bytes.len(),
+                "mode": 0o600u32,
+                "mtime_unix": 1_766_664_000i64,
+                "sha256": sha256_bytes(opencode_bytes).to_hex()
+            }
+        ]
+    });
+    if let Some(plat) = source_platform {
+        header["source_platform"] = serde_json::Value::String(plat.to_owned());
+    }
+    let header_bytes = serde_json::to_vec(&header).unwrap();
+    let mut frame = Vec::new();
+    frame.extend_from_slice(BUNDLE_MAGIC);
+    frame.extend_from_slice(&(u32::try_from(header_bytes.len()).unwrap()).to_le_bytes());
+    frame.extend_from_slice(&header_bytes);
+    frame.extend_from_slice(claude_bytes);
+    frame.extend_from_slice(opencode_bytes);
+
+    let mut ciphertext = Vec::new();
+    let mut enc = cipher
+        .encrypt_writer_checked(&mut ciphertext, &EncryptionSpec::Recipient(pk.to_owned()))
+        .unwrap();
+    std::io::Write::write_all(&mut enc, &frame).unwrap();
+    enc.finish().unwrap();
+    ciphertext
+}
+
+#[test]
+fn import_should_filter_by_agent_and_preview_cross_os_remap() {
+    let temp = TempDir::new().unwrap();
+    let ctx = test_ctx(&temp);
+    let cipher = AgeCipher::new();
+    let (sk, pk) = bak_cas::generate_pq_keypair();
+    let id_path = temp.path().join("id.txt");
+    fs::write(&id_path, sk.as_bytes()).unwrap();
+
+    // Build a cross-OS macOS bundle containing foreign /Users/alice path + 2 agents.
+    let opencode_bytes = br#"{"mcp":"/Users/alice/tools/bin"}"#;
+    let claude_bytes = br#"{"theme":"light"}"#;
+    let cross_path = temp.path().join("cross.age");
+    fs::write(
+        &cross_path,
+        build_cross_platform_bundle(cipher, &pk, Some("macos"), claude_bytes, opencode_bytes),
+    )
+    .unwrap();
+    let now = 1_766_664_010i64;
+    let preview = use_case_import(
+        &ctx,
+        &ImportInput {
+            path: cross_path.clone(),
+            identity: Some(id_path.clone()),
+            passphrase_stdin: false,
+            include_credentials: false,
+            dry_run: true,
+            confirm_token: None,
+            agents: vec!["opencode".to_owned()],
+        },
+        &cipher,
+        now,
+    )
+    .unwrap();
+    assert_eq!(preview.data.source_platform.as_deref(), Some("macos"));
+    assert_eq!(preview.data.target_platform.as_deref(), Some("linux"));
+    assert_eq!(
+        preview.data.filtered_agents.as_deref(),
+        Some(&["opencode".to_owned()][..])
+    );
+    assert_eq!(preview.data.files.len(), 1);
+    assert_eq!(
+        preview.data.files[0].mapped_target.as_deref(),
+        Some("{{CONFIG}}/opencode/opencode.json")
+    );
+    assert!(
+        preview
+            .warnings
+            .iter()
+            .any(|w| w.contains("macos -> linux"))
+    );
+    assert!(
+        preview
+            .warnings
+            .iter()
+            .any(|w| w.contains("1 foreign home-path reference"))
+    );
+    assert!(
+        !preview.warnings.iter().any(|w| w.contains("alice")),
+        "must never leak foreign username"
+    );
+
+    let token = preview.data.confirm_token.unwrap();
+    let applied = use_case_import(
+        &ctx,
+        &ImportInput {
+            path: cross_path,
+            identity: Some(id_path),
+            passphrase_stdin: false,
+            include_credentials: false,
+            dry_run: false,
+            confirm_token: Some(token),
+            agents: vec!["opencode".to_owned()],
+        },
+        &cipher,
+        now + 1,
+    )
+    .unwrap();
+    assert_eq!(applied.data.restored_count, 1);
+    assert_eq!(
+        fs::read(ctx.paths.config_root.join("opencode/opencode.json")).unwrap(),
+        opencode_bytes
+    );
+    assert!(!ctx.paths.home_dir.join(".claude/settings.json").exists());
+}
+
+#[test]
+fn import_should_reject_unknown_agent_and_accept_legacy_header() {
+    let temp = TempDir::new().unwrap();
+    let ctx = test_ctx(&temp);
+    let cipher = AgeCipher::new();
+    let (sk, pk) = bak_cas::generate_pq_keypair();
+    let id_path = temp.path().join("id.txt");
+    fs::write(&id_path, sk.as_bytes()).unwrap();
+
+    let legacy_path = temp.path().join("legacy.age");
+    fs::write(
+        &legacy_path,
+        build_cross_platform_bundle(
+            cipher,
+            &pk,
+            None,
+            br#"{"theme":"light"}"#,
+            br#"{"mcp":"/Users/alice/tools/bin"}"#,
+        ),
+    )
+    .unwrap();
+    let now = 1_766_664_010i64;
+
+    let err = use_case_import(
+        &ctx,
+        &ImportInput {
+            path: legacy_path.clone(),
+            identity: Some(id_path.clone()),
+            passphrase_stdin: false,
+            include_credentials: false,
+            dry_run: true,
+            confirm_token: None,
+            agents: vec!["not-an-agent".to_owned()],
+        },
+        &cipher,
+        now,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ValidationError);
+
+    let legacy_preview = use_case_import(
+        &ctx,
+        &ImportInput {
+            path: legacy_path,
+            identity: Some(id_path),
+            passphrase_stdin: false,
+            include_credentials: false,
+            dry_run: true,
+            confirm_token: None,
+            agents: Vec::new(),
+        },
+        &cipher,
+        now,
+    )
+    .unwrap();
+    assert_eq!(legacy_preview.data.source_platform, None);
+    assert_eq!(legacy_preview.data.files.len(), 2);
 }
