@@ -9,11 +9,12 @@ We intentionally use a 3-job workflow (`resolve` -> `build` -> `publish`) rather
 | Channel | Status | Notes |
 | --- | --- | --- |
 | GitHub Releases | `v2.0.0` GA (Latest) | Legacy Go v1 preserved at `archive/v1.5.0-rc3` |
-| `crates.io` | `2.0.0-alpha.3` live; `2.0.0` ready | All 5 crates (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`) |
-| Official MCP Registry | `2.0.0-alpha.3` live; `server.json` at `2.0.0` | `io.github.danielxxomg/bak` (active GA metadata) |
+| `crates.io` | `2.0.0` live | All 5 crates (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`) |
+| Official MCP Registry | `2.0.0` live (`active`) | `io.github.danielxxomg/bak@2.0.0` |
 | AUR (`bak-cli-bin`) | Blocked | Arch Linux AUR registrations closed indefinitely in 2026; template kept ready |
-| Homebrew (`danielxxomg/bak-cli-tap`) | Ready for `v2.0.0` GA | Currently pinned @ `1.4.1` until tap Cask bump |
-| WinGet (`danielxxomg.bak`) / Scoop | Ready for `v2.0.0` GA | Templates ready under `packaging/` |
+| Homebrew (`danielxxomg/bak-cli-tap`) | `2.0.0` live | `Casks/bak.rb` (`f0c2608`) |
+| Scoop (`danielxxomg/bak-cli-tap`) | `2.0.0` live | `bucket/bak.json` (`f0c2608`) |
+| WinGet (`danielxxomg.bak`) | PR pending | `microsoft/winget-pkgs#517600` (schema `1.28.0`, CLA signed) |
 
 ## Archive Layout & Verification
 

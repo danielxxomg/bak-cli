@@ -6,9 +6,9 @@ Security updates are provided for the active `bak` v2 pre-release line and the l
 
 | Version | Supported |
 | --- | --- |
-| `v2.0.0-alpha.3` (current Wave 1 pre-release) | Yes |
-| `v1.4.1` (legacy Go v1, GitHub Latest until v2 GA) | Maintenance only (no active patches) |
-| Older `v1.x` / `v2.0.0-alpha.1`–`alpha.2` | No |
+| `v2.0.0` (current GA, GitHub Latest) | Yes |
+| `v2.0.0-alpha.3` (superseded pre-release) | No |
+| `v1.4.1` and older `v1.x` (legacy Go v1) | No |
 
 ## Reporting a Vulnerability
 
@@ -109,8 +109,8 @@ Please include:
 - **Pinned CI workflows:** all GitHub Actions in `.github/workflows/ci.yml` and `.github/workflows/release.yml` are pinned to full 40-char commit SHAs with least-privilege `permissions:` and `persist-credentials: false`. Write/OIDC/attestation scopes exist only on the isolated `publish` job.
 - **Dependency policy (`deny.toml`):** `yanked = "deny"`, `wildcards = "deny"`, crates.io-only sources, explicit license allowlist, and bans on `blake3`, `zstd`/`zstd-sys`, `fs2`/`fs4`, and `secrecy` (with a single `wrappers = ["age-core"]` exception because `age 0.13.0` pulls `secrecy v0.10.3` transitively; no `bak-*` crate imports it).
 
-## Known Limitations (`v2.0.0-alpha.3`)
+## Known Limitations (`v2.0.0`)
 
-- **Windows DACL enforcement and verification:** `crates/bak-os/src/fs.rs` now enforces and verifies protected user-SID-only DACLs (`SE_DACL_PROTECTED`, non-empty, non-inherited `ACCESS_ALLOWED_ACE` entries restricted to the current process user SID via `OpenProcessToken`/`GetTokenInformation` and `SetNamedSecurityInfoW`/`GetNamedSecurityInfoW`), surfaced by `bak status` and `bak doctor` through `inspect_private_dir_acl` (`user-sid-dacl` when verified, `dacl-present-unverified` when unprotected or overly broad, `unknown` when missing/unsupported/unreadable). Live Windows CI verification of this implementation runs on the next push to `main`.
+- **Windows DACL enforcement and verification:** `crates/bak-os/src/fs.rs` enforces and verifies protected user-SID-only DACLs (`SE_DACL_PROTECTED`, non-empty, non-inherited `ACCESS_ALLOWED_ACE` entries restricted to the current process user SID via `OpenProcessToken`/`GetTokenInformation` and `SetNamedSecurityInfoW`/`GetNamedSecurityInfoW`), surfaced by `bak status` and `bak doctor` through `inspect_private_dir_acl` (`user-sid-dacl` when verified, `dacl-present-unverified` when unprotected or overly broad, `unknown` when missing/unsupported/unreadable). Verified on live `windows-latest` CI.
 - **Unsigned Wave 1 binaries:** Wave 1 binaries are unsigned (`$0` cost) and verified via `checksums.txt` and `gh attestation verify`. Paid macOS notarization and Windows Authenticode signing are Wave 2 triggers documented in [`docs/RELEASE.md`](docs/RELEASE.md).
 - **Local storage at rest:** local CAS snapshots are compressed with gzip and protected by OS filesystem permissions, not encrypted at rest; rely on OS full-disk encryption for local confidentiality. Portable export bundles use `age` encryption.
