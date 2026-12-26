@@ -46,7 +46,7 @@ pub(crate) fn run_mcp(ctx: AppContext, allow_restore: bool) -> Result<(), bak_mc
 
 impl BakService for CliBakService {
     fn status(&self) -> Result<McpStatusData, ServiceError> {
-        let out = ops::use_case_status(&self.ctx).map_err(map_cli_error)?;
+        let out = ops::use_case_status(&self.ctx, AppContext::now_unix()).map_err(map_cli_error)?;
         Ok(map_status(out.data))
     }
 
@@ -93,6 +93,7 @@ impl BakService for CliBakService {
                 reason: SnapshotReason::Manual,
                 if_changed: req.if_changed,
             },
+            AppContext::now_unix(),
         )
         .map_err(map_cli_error)?;
         Ok(map_snap(out.data))
@@ -107,6 +108,7 @@ impl BakService for CliBakService {
                     ps.into_iter().map(|p| p.as_str().to_owned()).collect()
                 }),
             },
+            AppContext::now_unix(),
         )
         .map_err(map_cli_error)?;
         Ok(map_restore(out.data))
@@ -122,6 +124,7 @@ impl BakService for CliBakService {
                 }),
                 confirm_token: req.confirm_token,
             },
+            AppContext::now_unix(),
         )
         .map_err(map_cli_error)?;
         Ok(map_restore(out.data))
