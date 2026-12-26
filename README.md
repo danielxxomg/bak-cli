@@ -6,6 +6,10 @@ Safe, cross-OS (Linux, macOS, Windows) local history, instant undo, and encrypte
 
 mcp-name: io.github.danielxxomg/bak
 
+![bak CLI and optional bak ui TUI illustrative showcase showing init dry-run, doctor warnings for cleanupPeriodDays and comma-separated hook matchers, fast snap, redacted diff, and two-phase restore confirmation](docs/showcase.png)
+
+*Illustrative mockup using 100% synthetic data (no real paths, usernames, or tokens).*
+
 ## Install
 
 ```bash
