@@ -295,6 +295,30 @@ impl FlatCasStore {
     /// Returns [`CasError`] if compression, directory creation, metadata inspection,
     /// or atomic writing fails.
     pub fn put_blob<F: SafeFs>(&self, fs: &F, raw: &[u8]) -> Result<PutBlobResult, CasError> {
+        self.put_blob_inner(fs, raw, false)
+    }
+
+    /// Stores a blob atomically without per-blob `fsync`; callers must invoke
+    /// [`SafeFs::sync_root`] (done by [`FlatCasStore::put_manifest`]) before committing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CasError`] if compression, directory creation, metadata inspection,
+    /// or atomic writing fails.
+    pub fn put_blob_deferred<F: SafeFs>(
+        &self,
+        fs: &F,
+        raw: &[u8],
+    ) -> Result<PutBlobResult, CasError> {
+        self.put_blob_inner(fs, raw, true)
+    }
+
+    fn put_blob_inner<F: SafeFs>(
+        &self,
+        fs: &F,
+        raw: &[u8],
+        deferred: bool,
+    ) -> Result<PutBlobResult, CasError> {
         let digest = sha256_digest(raw);
         let rel = blob_rel_path(&digest)?;
 
@@ -313,7 +337,11 @@ impl FlatCasStore {
         let compressed = compress_gzip(raw)?;
         let shard_dir = blob_shard_dir(&digest)?;
         fs.ensure_private_dir(&self.root, Some(&shard_dir))?;
-        fs.write_atomic(&self.root, &rel, &compressed, PRIVATE_FILE_MODE)?;
+        if deferred {
+            fs.write_atomic_deferred(&self.root, &rel, &compressed, PRIVATE_FILE_MODE)?;
+        } else {
+            fs.write_atomic(&self.root, &rel, &compressed, PRIVATE_FILE_MODE)?;
+        }
 
         Ok(PutBlobResult {
             digest,
@@ -365,6 +393,7 @@ impl FlatCasStore {
         let bytes = manifest.to_canonical_json_bytes()?;
         let manifests_dir = rel_path(MANIFESTS_DIR)?;
         let manifest_rel = manifest_rel_path(&manifest.snapshot_id)?;
+        fs.sync_root(&self.root)?;
         fs.ensure_private_dir(&self.root, Some(&manifests_dir))?;
         fs.write_atomic(&self.root, &manifest_rel, &bytes, PRIVATE_FILE_MODE)?;
 

@@ -551,6 +551,8 @@ pub const HARNESS_SPECS: &[HarnessSpec] = &[
         hard_skips: &[
             "credentials/",
             "themed/",
+            ".git/",
+            "node_modules/",
             "*.lock",
             "*.bak*",
             "/usr/share/omarchy/default/agents/skills/*",

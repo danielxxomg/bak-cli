@@ -498,6 +498,11 @@ pub(crate) fn use_case_snap(
     let now_unix = AppContext::now_unix();
 
     let collected = collect_authored_entries(ctx, &config, None)?;
+    let skipped = (
+        collected.skipped_policy,
+        collected.skipped_omarchy_symlinks,
+        collected.skipped_oversized,
+    );
     let inputs: Vec<SnapshotInputEntry> = collected
         .entries
         .into_iter()
@@ -526,15 +531,7 @@ pub(crate) fn use_case_snap(
         let _ = ctx.write_scheduler_meta(&meta);
     }
 
-    build_snap_outcome(
-        ctx,
-        &store,
-        &config,
-        reason,
-        &outcome,
-        collected.skipped_policy,
-        collected.skipped_omarchy_symlinks,
-    )
+    build_snap_outcome(ctx, &store, &config, reason, &outcome, &skipped)
 }
 
 /// Executes `bak snap`.
@@ -560,12 +557,21 @@ fn build_snap_outcome(
     config: &AppConfig,
     reason: SnapshotReason,
     outcome: &SnapshotOutcome,
-    skipped_policy: usize,
-    skipped_omarchy: usize,
+    skipped: &(usize, usize, Vec<String>),
 ) -> Result<UseCaseOutput<SnapOutcome>, CliError> {
+    let (skipped_policy, skipped_omarchy, skipped_oversized) = skipped;
     let mut warnings = Vec::new();
     if let Some(w) = AppContext::credential_warning(config) {
         warnings.push(w);
+    }
+    for path in skipped_oversized.iter().take(5) {
+        warnings.push(format!("skipped oversized file (>10 MiB): {path}"));
+    }
+    if skipped_oversized.len() > 5 {
+        warnings.push(format!(
+            "skipped {} additional oversized file(s) (>10 MiB)",
+            skipped_oversized.len() - 5
+        ));
     }
 
     let (snapshot_id, contains_credentials) = if let Some(ref id) = outcome.snapshot_id {
@@ -592,8 +598,9 @@ fn build_snap_outcome(
         .skipped_credentials
         .saturating_add(outcome.skipped_always_excluded)
         .saturating_add(outcome.skipped_debounced)
-        .saturating_add(skipped_policy)
-        .saturating_add(skipped_omarchy) as u64;
+        .saturating_add(*skipped_policy)
+        .saturating_add(*skipped_omarchy)
+        .saturating_add(skipped_oversized.len()) as u64;
 
     Ok(UseCaseOutput::with_warnings(
         SnapOutcome {

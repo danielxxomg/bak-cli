@@ -527,7 +527,7 @@ fn persist_snapshot_blobs<F: SafeFs>(
         let (kind, symlink_target, size) = match &entry.kind {
             EntryKind::Regular => {
                 let raw = entry.bytes.as_deref().unwrap_or(&[]);
-                let stored = store.put_blob(fs, raw)?;
+                let stored = store.put_blob_deferred(fs, raw)?;
                 if stored.was_new {
                     new_blobs += 1;
                     compressed_bytes_written =

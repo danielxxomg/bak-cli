@@ -146,6 +146,34 @@ pub trait SafeFs {
         mode: u32,
     ) -> Result<(), FsError>;
 
+    /// Writes `data` atomically without forcing per-file `fsync`, for batched commits
+    /// followed by [`SafeFs::sync_root`].
+    ///
+    /// Defaults to [`SafeFs::write_atomic`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FsError`] if creating or atomically replacing the file fails.
+    fn write_atomic_deferred(
+        &self,
+        root: &VerifiedRoot,
+        rel: &CanonicalRelPath,
+        data: &[u8],
+        mode: u32,
+    ) -> Result<(), FsError> {
+        self.write_atomic(root, rel, data, mode)
+    }
+
+    /// Flushes prior [`SafeFs::write_atomic_deferred`] writes under `root` before
+    /// committing a durable manifest.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FsError`] if opening or syncing the root fails.
+    fn sync_root(&self, _root: &VerifiedRoot) -> Result<(), FsError> {
+        Ok(())
+    }
+
     /// Reads a symbolic link target without dereferencing it.
     ///
     /// # Errors

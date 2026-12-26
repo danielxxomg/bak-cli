@@ -961,3 +961,29 @@ fn hook_install_should_include_target_config_paths_in_json_and_human_output() {
         );
     }
 }
+
+#[test]
+fn snap_should_skip_oversized_authored_files_with_warning() {
+    let env = IsolatedEnv::new();
+    fs::create_dir_all(env.claude_dir.join("skills")).unwrap();
+    fs::write(env.claude_dir.join("settings.json"), r#"{"ok":true}"#).unwrap();
+    let big = env.claude_dir.join("skills").join("huge.bin");
+    let f = fs::File::create(&big).unwrap();
+    f.set_len(10 * 1024 * 1024 + 1).unwrap();
+    drop(f);
+
+    let out = env.cmd().args(["snap", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let json = parse_json(&out.stdout);
+    assert_envelope(&json, "snap", true);
+    assert_eq!(json["data"]["created"], true);
+    assert!(json["data"]["skipped_count"].as_u64().unwrap() >= 1);
+    let warnings = json["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .filter_map(|v| v.as_str())
+            .any(|w| w.contains("skipped oversized file") && w.contains("huge.bin")),
+        "expected oversized warning, got: {warnings:?}"
+    );
+}

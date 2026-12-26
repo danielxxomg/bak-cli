@@ -73,6 +73,12 @@ impl CollectedEntry {
     }
 }
 
+/// Per-file read cap for authored config collection (`10 MiB`).
+///
+/// Prevents unexcluded binaries, caches, or databases inside harness directories
+/// from exhausting memory or stalling scheduled snapshots on page I/O.
+pub(crate) const MAX_COLLECTED_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
 /// Collection summary returned by [`collect_authored_entries`].
 #[derive(Debug, Default)]
 pub(crate) struct CollectionResult {
@@ -82,6 +88,8 @@ pub(crate) struct CollectionResult {
     pub(crate) skipped_policy: usize,
     /// Count of stock Omarchy symlinks skipped.
     pub(crate) skipped_omarchy_symlinks: usize,
+    /// Canonical relative paths skipped because they exceed [`MAX_COLLECTED_FILE_BYTES`].
+    pub(crate) skipped_oversized: Vec<String>,
 }
 
 /// Symlink health report used by `bak doctor`.
@@ -283,101 +291,128 @@ pub(crate) fn collect_authored_entries(
     let roots = mapped_roots(&ctx.paths);
     let mut entries = Vec::new();
     let mut seen_keys = HashSet::<CaseFoldKey>::new();
-    let mut skipped_policy = 0usize;
-    let mut skipped_omarchy_symlinks = 0usize;
+    let mut result = CollectionResult::default();
 
     for root in roots {
         if filter_agent.is_some_and(|want| want != root.agent) {
             continue;
         }
-        let harness_dir = if root.rel_base.is_empty() {
-            root.fs_root.clone()
-        } else {
-            join_rel(&root.fs_root, &root.rel_base)
-        };
-        if !harness_dir.exists() {
-            continue;
-        }
-        let Ok(meta) = std::fs::symlink_metadata(&harness_dir) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            continue;
-        }
-
-        let authored = walk_authored(
-            &harness_dir,
-            root.spec.authored_includes,
-            root.spec.hard_skips,
-        )
-        .map_err(CliError::from)?;
-        if !authored.is_empty() {
-            let verified_harness_root = OsFs::verify_root(&harness_dir)?;
-
-            for item in authored {
-                let canonical_str = if root.canonical_prefix.is_empty() {
-                    item.rel_path.as_str().to_owned()
-                } else {
-                    format!("{}/{}", root.canonical_prefix, item.rel_path.as_str())
-                };
-                let canonical_path = CanonicalRelPath::parse(&canonical_str)
-                    .map_err(|err| CliError::validation(format!("collect entry path: {err}")))?;
-
-                let fold_key = canonical_path.case_fold_key();
-                if seen_keys.contains(&fold_key) {
-                    continue;
-                }
-                if let EntryKind::Symlink { ref target } = item.kind
-                    && is_omarchy_stock_symlink(target)
-                {
-                    skipped_omarchy_symlinks += 1;
-                    continue;
-                }
-                match should_skip_snapshot(&canonical_path, config.include_credentials) {
-                    SkipDecision::SkipAlwaysExcluded { .. }
-                    | SkipDecision::SkipCredential { .. } => {
-                        skipped_policy += 1;
-                        seen_keys.insert(fold_key);
-                        continue;
-                    }
-                    SkipDecision::Include => {}
-                }
-
-                let meta = ctx.fs.metadata(&verified_harness_root, &item.rel_path)?;
-                let bytes = match item.kind {
-                    EntryKind::Regular => {
-                        let raw = ctx.fs.read_file(&verified_harness_root, &item.rel_path)?;
-                        Some(raw)
-                    }
-                    EntryKind::Symlink { .. } => None,
-                };
-
-                seen_keys.insert(fold_key);
-                entries.push(CollectedEntry {
-                    canonical_path,
-                    kind: item.kind,
-                    mode: meta.mode,
-                    mtime_unix: meta.mtime_unix,
-                    bytes,
-                });
-            }
-        }
-
-        if config.include_credentials {
-            collect_opt_in_credentials(ctx, &root, &harness_dir, &mut seen_keys, &mut entries)?;
-        }
+        collect_harness_root(ctx, config, &root, &mut seen_keys, &mut result)?;
     }
 
     if filter_agent.is_none_or(|want| want == "claude") {
-        collect_claude_state_file(ctx, config, &mut seen_keys, &mut entries)?;
+        collect_claude_state_file(
+            ctx,
+            config,
+            &mut seen_keys,
+            &mut entries,
+            &mut result.skipped_oversized,
+        )?;
     }
 
-    entries.sort_by_key(|entry| entry.canonical_path.case_fold_key());
-    Ok(CollectionResult {
-        entries,
-        skipped_policy,
-        skipped_omarchy_symlinks,
-    })
+    result.entries.extend(entries);
+    result
+        .entries
+        .sort_by_key(|entry| entry.canonical_path.case_fold_key());
+    Ok(result)
+}
+
+fn collect_harness_root(
+    ctx: &AppContext,
+    config: &AppConfig,
+    root: &MappedRoot,
+    seen_keys: &mut HashSet<CaseFoldKey>,
+    result: &mut CollectionResult,
+) -> Result<(), CliError> {
+    let harness_dir = if root.rel_base.is_empty() {
+        root.fs_root.clone()
+    } else {
+        join_rel(&root.fs_root, &root.rel_base)
+    };
+    if !harness_dir.exists() {
+        return Ok(());
+    }
+    let Ok(meta) = std::fs::symlink_metadata(&harness_dir) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Ok(());
+    }
+
+    let authored = walk_authored(
+        &harness_dir,
+        root.spec.authored_includes,
+        root.spec.hard_skips,
+    )
+    .map_err(CliError::from)?;
+    if !authored.is_empty() {
+        let verified_harness_root = OsFs::verify_root(&harness_dir)?;
+
+        for item in authored {
+            let canonical_str = if root.canonical_prefix.is_empty() {
+                item.rel_path.as_str().to_owned()
+            } else {
+                format!("{}/{}", root.canonical_prefix, item.rel_path.as_str())
+            };
+            let canonical_path = CanonicalRelPath::parse(&canonical_str)
+                .map_err(|err| CliError::validation(format!("collect entry path: {err}")))?;
+
+            let fold_key = canonical_path.case_fold_key();
+            if seen_keys.contains(&fold_key) {
+                continue;
+            }
+            if let EntryKind::Symlink { ref target } = item.kind
+                && is_omarchy_stock_symlink(target)
+            {
+                result.skipped_omarchy_symlinks += 1;
+                continue;
+            }
+            match should_skip_snapshot(&canonical_path, config.include_credentials) {
+                SkipDecision::SkipAlwaysExcluded { .. } | SkipDecision::SkipCredential { .. } => {
+                    result.skipped_policy += 1;
+                    seen_keys.insert(fold_key);
+                    continue;
+                }
+                SkipDecision::Include => {}
+            }
+
+            let meta = ctx.fs.metadata(&verified_harness_root, &item.rel_path)?;
+            let bytes = match item.kind {
+                EntryKind::Regular => {
+                    if meta.size > MAX_COLLECTED_FILE_BYTES {
+                        result
+                            .skipped_oversized
+                            .push(canonical_path.as_str().to_owned());
+                        seen_keys.insert(fold_key);
+                        continue;
+                    }
+                    Some(ctx.fs.read_file(&verified_harness_root, &item.rel_path)?)
+                }
+                EntryKind::Symlink { .. } => None,
+            };
+
+            seen_keys.insert(fold_key);
+            result.entries.push(CollectedEntry {
+                canonical_path,
+                kind: item.kind,
+                mode: meta.mode,
+                mtime_unix: meta.mtime_unix,
+                bytes,
+            });
+        }
+    }
+
+    if config.include_credentials {
+        collect_opt_in_credentials(
+            ctx,
+            root,
+            &harness_dir,
+            seen_keys,
+            &mut result.entries,
+            &mut result.skipped_oversized,
+        )?;
+    }
+    Ok(())
 }
 
 fn collect_opt_in_credentials(
@@ -386,6 +421,7 @@ fn collect_opt_in_credentials(
     harness_dir: &Path,
     seen_keys: &mut HashSet<CaseFoldKey>,
     entries: &mut Vec<CollectedEntry>,
+    skipped_oversized: &mut Vec<String>,
 ) -> Result<(), CliError> {
     let rel_candidates: &[&str] = match root.agent {
         "claude" => &[".credentials.json", "settings_cache.json"],
@@ -436,6 +472,11 @@ fn collect_opt_in_credentials(
         if meta.kind != EntryKind::Regular {
             continue;
         }
+        if meta.size > MAX_COLLECTED_FILE_BYTES {
+            skipped_oversized.push(canonical_path.as_str().to_owned());
+            seen_keys.insert(fold_key);
+            continue;
+        }
         let raw = ctx.fs.read_file(&verified_harness_root, &local_rel)?;
         seen_keys.insert(fold_key);
         entries.push(CollectedEntry {
@@ -454,6 +495,7 @@ fn collect_claude_state_file(
     config: &AppConfig,
     seen_keys: &mut HashSet<CaseFoldKey>,
     entries: &mut Vec<CollectedEntry>,
+    skipped_oversized: &mut Vec<String>,
 ) -> Result<(), CliError> {
     let claude_json = ctx.paths.home_dir.join(CLAUDE_STATE_FILE);
     if !claude_json.exists() {
@@ -480,6 +522,11 @@ fn collect_claude_state_file(
 
     let home_root = OsFs::verify_root(&ctx.paths.home_dir)?;
     let entry_meta = ctx.fs.metadata(&home_root, &canonical_path)?;
+    if entry_meta.size > MAX_COLLECTED_FILE_BYTES {
+        skipped_oversized.push(canonical_path.as_str().to_owned());
+        seen_keys.insert(fold_key);
+        return Ok(());
+    }
     let raw = ctx.fs.read_file(&home_root, &canonical_path)?;
     seen_keys.insert(fold_key);
     entries.push(CollectedEntry {

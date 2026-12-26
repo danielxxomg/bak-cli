@@ -406,6 +406,51 @@ mod imp {
             })
     }
 
+    fn write_atomic_inner(
+        root: &VerifiedRoot,
+        rel: &CanonicalRelPath,
+        data: &[u8],
+        mode: u32,
+        sync: bool,
+    ) -> Result<(), FsError> {
+        let (parent_fd, leaf) = open_parent_dir(root, rel, true)?;
+        let (tmp_fd, tmp_name) = create_private_temp(&parent_fd, leaf)?;
+        let mut guard = TempEntryGuard {
+            parent_fd: &parent_fd,
+            name: tmp_name,
+            armed: true,
+        };
+
+        // Enforce private 0600 mode before writing any bytes, regardless of umask.
+        fchmod(&tmp_fd, mode_from_u32(PRIVATE_FILE_MODE))
+            .map_err(|err| map_errno("chmod temp file private", err))?;
+
+        let mut tmp_file = File::from(tmp_fd);
+        tmp_file
+            .write_all(data)
+            .map_err(|err| super::map_io_error("write temp file", &err))?;
+
+        let target_mode = mode & 0o777;
+        if target_mode != PRIVATE_FILE_MODE {
+            fchmod(&tmp_file, mode_from_u32(target_mode))
+                .map_err(|err| map_errno("chmod temp file target mode", err))?;
+        }
+
+        if sync {
+            sync_file_durable(&tmp_file)?;
+        }
+        drop(tmp_file);
+
+        renameat(&parent_fd, guard.name.as_str(), &parent_fd, leaf)
+            .map_err(|err| map_errno("rename temp file", err))?;
+        guard.armed = false;
+
+        if sync {
+            fsync(&parent_fd).map_err(|err| map_errno("fsync parent directory", err))?;
+        }
+        Ok(())
+    }
+
     fn create_private_temp(parent_fd: &OwnedFd, leaf: &str) -> Result<(OwnedFd, String), FsError> {
         let flags =
             OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -457,38 +502,37 @@ mod imp {
             data: &[u8],
             mode: u32,
         ) -> Result<(), FsError> {
-            let (parent_fd, leaf) = open_parent_dir(root, rel, true)?;
-            let (tmp_fd, tmp_name) = create_private_temp(&parent_fd, leaf)?;
-            let mut guard = TempEntryGuard {
-                parent_fd: &parent_fd,
-                name: tmp_name,
-                armed: true,
-            };
+            write_atomic_inner(root, rel, data, mode, true)
+        }
 
-            // Enforce private 0600 mode before writing any bytes, regardless of umask.
-            fchmod(&tmp_fd, mode_from_u32(PRIVATE_FILE_MODE))
-                .map_err(|err| map_errno("chmod temp file private", err))?;
-
-            let mut tmp_file = File::from(tmp_fd);
-            tmp_file
-                .write_all(data)
-                .map_err(|err| super::map_io_error("write temp file", &err))?;
-
-            let target_mode = mode & 0o777;
-            if target_mode != PRIVATE_FILE_MODE {
-                fchmod(&tmp_file, mode_from_u32(target_mode))
-                    .map_err(|err| map_errno("chmod temp file target mode", err))?;
+        fn write_atomic_deferred(
+            &self,
+            root: &VerifiedRoot,
+            rel: &CanonicalRelPath,
+            data: &[u8],
+            mode: u32,
+        ) -> Result<(), FsError> {
+            #[cfg(target_os = "linux")]
+            {
+                write_atomic_inner(root, rel, data, mode, false)
             }
+            #[cfg(not(target_os = "linux"))]
+            {
+                write_atomic_inner(root, rel, data, mode, true)
+            }
+        }
 
-            sync_file_durable(&tmp_file)?;
-            drop(tmp_file);
-
-            renameat(&parent_fd, guard.name.as_str(), &parent_fd, leaf)
-                .map_err(|err| map_errno("rename temp file", err))?;
-            guard.armed = false;
-
-            fsync(&parent_fd).map_err(|err| map_errno("fsync parent directory", err))?;
-            Ok(())
+        fn sync_root(&self, root: &VerifiedRoot) -> Result<(), FsError> {
+            #[cfg(target_os = "linux")]
+            {
+                let root_fd = open_root_fd(root)?;
+                rustix::fs::syncfs(&root_fd).map_err(|err| map_errno("syncfs store root", err))
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = root;
+                Ok(())
+            }
         }
 
         fn read_link(

@@ -169,6 +169,8 @@ impl SystemdUserScheduler {
              \n\
              [Service]\n\
              Type=oneshot\n\
+             TimeoutStartSec=60s\n\
+             MemoryMax=256M\n\
              ExecStart=\"{escaped_exe}\" snap --if-changed --reason scheduled --label {slug_str}\n"
         ))
     }
@@ -986,6 +988,8 @@ mod tests {
         let service =
             SystemdUserScheduler::render_service(&s, r#"/opt/bak app/100%/bin"bak"#).unwrap();
         assert!(service.contains("ExecStart=\"/opt/bak app/100%%/bin\\\"bak\" snap --if-changed --reason scheduled --label daily_home"));
+        assert!(service.contains("TimeoutStartSec=60s"));
+        assert!(service.contains("MemoryMax=256M"));
         assert!(!service.contains("/bin/sh"));
 
         let mins = SystemdUserScheduler::render_timer(&s, ScheduleInterval::Minutes(15)).unwrap();
