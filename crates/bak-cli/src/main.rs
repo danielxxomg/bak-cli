@@ -12,6 +12,8 @@ mod init;
 #[cfg(feature = "mcp")]
 mod mcp_adapter;
 mod ops;
+#[cfg(feature = "ui")]
+mod tui;
 mod wire;
 
 use std::io::{self, Write};
@@ -298,6 +300,11 @@ fn dispatch(cli: Cli) -> ExitCode {
                 let _ = writeln!(io::stderr().lock(), "error: {err}");
                 ExitCode::FAILURE
             }
+        },
+        #[cfg(feature = "ui")]
+        Command::Ui => match tui::run_tui(&ctx) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => emit_error("ui", false, &err),
         },
         Command::Schedule { command } => {
             let (json, action) = match command {

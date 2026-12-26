@@ -44,6 +44,9 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
+      - name: TUI tests (ui feature)
+        run: cargo test -p bak-cli --features ui --locked
+
       - name: Doc tests
         run: cargo test --workspace --doc --locked
 

@@ -17,6 +17,7 @@ path = "src/main.rs"
 [features]
 default = ["mcp"]
 mcp = ["dep:bak-mcp"]
+ui = ["dep:ratatui", "dep:crossterm"]
 
 [dependencies]
 bak-cas = { version = "2.1.0", path = "../bak-cas" }
@@ -24,6 +25,8 @@ bak-core = { version = "2.1.0", path = "../bak-core" }
 bak-mcp = { version = "2.1.0", path = "../bak-mcp", optional = true }
 bak-os = { version = "2.1.0", path = "../bak-os" }
 clap.workspace = true
+crossterm = { workspace = true, optional = true }
+ratatui = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

@@ -47,6 +47,9 @@ pub(crate) enum Command {
     /// Start the optional stdio Model Context Protocol (MCP) server.
     #[cfg(feature = "mcp")]
     Mcp(McpArgs),
+    /// Launch the optional interactive terminal UI.
+    #[cfg(feature = "ui")]
+    Ui,
     /// Manage the native OS background snapshot scheduler.
     Schedule {
         /// Scheduler subcommand.
