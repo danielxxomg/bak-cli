@@ -533,6 +533,101 @@ fn decompression_bomb_and_tampered_blob_are_rejected() {
 }
 
 #[test]
+fn put_blob_should_replace_zero_byte_blob_and_dedup_valid_blob() {
+    let fs = MockFs::new();
+    let store = FlatCasStore::new(store_root());
+    let raw = b"important-config-bytes";
+    let first = store.put_blob(&fs, raw).unwrap();
+    let hex = first.digest.to_hex();
+    let blob_path = format!("blobs/sha256/{}/{hex}.gz", &hex[..2]);
+
+    // Simulate a torn 0-byte blob left behind after a crash before syncfs.
+    fs.seed_file(store.root(), &blob_path, b"", 0o600);
+
+    let repaired = store.put_blob(&fs, raw).unwrap();
+    assert!(repaired.was_new);
+    assert_eq!(repaired.digest, first.digest);
+    assert!(repaired.compressed_bytes >= 20);
+    assert_eq!(
+        store.get_blob_verified(&fs, &first.digest).unwrap(),
+        raw.as_slice()
+    );
+
+    let deduped = store.put_blob(&fs, raw).unwrap();
+    assert!(!deduped.was_new);
+    assert_eq!(deduped.digest, first.digest);
+
+    // Empty raw bytes still produce a valid >=20-byte gzip stream; 0-byte file must be replaced.
+    let empty = store.put_blob(&fs, b"").unwrap();
+    let empty_hex = empty.digest.to_hex();
+    let empty_path = format!("blobs/sha256/{}/{empty_hex}.gz", &empty_hex[..2]);
+    fs.seed_file(store.root(), &empty_path, b"", 0o600);
+
+    let empty_repaired = store.put_blob(&fs, b"").unwrap();
+    assert!(empty_repaired.was_new);
+    assert!(empty_repaired.compressed_bytes >= 20);
+    assert_eq!(store.get_blob_verified(&fs, &empty.digest).unwrap(), b"");
+    assert!(!store.put_blob(&fs, b"").unwrap().was_new);
+}
+
+#[test]
+fn put_blob_deferred_should_replace_truncated_zero_filled_and_tampered_blobs() {
+    let fs = MockFs::new();
+    let store = FlatCasStore::new(store_root());
+    let raw = b"alpha-beta-gamma-delta-epsilon-zeta-eta-theta-0123456789-abcdef";
+    let first = store.put_blob_deferred(&fs, raw).unwrap();
+    let hex = first.digest.to_hex();
+    let blob_path = format!("blobs/sha256/{}/{hex}.gz", &hex[..2]);
+    let valid_gz = fs.raw_read(store.root(), &blob_path).unwrap();
+    assert!(valid_gz.len() > 24);
+
+    // Truncated gzip missing its CRC/ISIZE trailer.
+    fs.seed_file(
+        store.root(),
+        &blob_path,
+        &valid_gz[..valid_gz.len() - 4],
+        0o600,
+    );
+    let repaired_truncated = store.put_blob_deferred(&fs, raw).unwrap();
+    assert!(repaired_truncated.was_new);
+    assert_eq!(
+        store.get_blob_verified(&fs, &first.digest).unwrap(),
+        raw.as_slice()
+    );
+
+    // Zero-filled payload longer than minimum gzip header size.
+    fs.seed_file(store.root(), &blob_path, &[0u8; 32], 0o600);
+    let repaired_zeros = store.put_blob_deferred(&fs, raw).unwrap();
+    assert!(repaired_zeros.was_new);
+    assert_eq!(
+        store.get_blob_verified(&fs, &first.digest).unwrap(),
+        raw.as_slice()
+    );
+
+    // Valid gzip stream holding the wrong content.
+    let other = store.put_blob(&fs, b"different-payload-bytes").unwrap();
+    let other_hex = other.digest.to_hex();
+    let other_gz = fs
+        .raw_read(
+            store.root(),
+            &format!("blobs/sha256/{}/{other_hex}.gz", &other_hex[..2]),
+        )
+        .unwrap();
+    fs.seed_file(store.root(), &blob_path, &other_gz, 0o600);
+    let repaired_wrong = store.put_blob_deferred(&fs, raw).unwrap();
+    assert!(repaired_wrong.was_new);
+    assert_eq!(
+        store.get_blob_verified(&fs, &first.digest).unwrap(),
+        raw.as_slice()
+    );
+
+    // Intact blob still deduplicates cleanly.
+    let deduped = store.put_blob_deferred(&fs, raw).unwrap();
+    assert!(!deduped.was_new);
+    assert_eq!(deduped.compressed_bytes, valid_gz.len() as u64);
+}
+
+#[test]
 fn load_config_is_strictly_read_only_and_save_config_round_trips() {
     let fs = MockFs::new();
     let root = config_root();

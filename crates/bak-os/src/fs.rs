@@ -512,6 +512,10 @@ mod imp {
             data: &[u8],
             mode: u32,
         ) -> Result<(), FsError> {
+            // On Linux, skips per-file fsync so callers can batch durability with
+            // `sync_root` (`syncfs`) before committing manifests. A crash before
+            // `sync_root` can leave an unreferenced torn/0-byte blob, which
+            // `FlatCasStore::put_blob_inner` verifies and repairs before deduplicating.
             #[cfg(target_os = "linux")]
             {
                 write_atomic_inner(root, rel, data, mode, false)

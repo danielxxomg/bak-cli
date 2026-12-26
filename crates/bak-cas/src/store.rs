@@ -44,6 +44,9 @@ const MANIFESTS_DIR: &str = "manifests";
 const STATE_DIR: &str = "state";
 const PRIVATE_FILE_MODE: u32 = 0o600;
 const DECOMPRESS_CHUNK_BYTES: usize = 8192;
+// RFC 1952 minimum valid gzip stream: 10-byte header + 2-byte deflate block + 8-byte trailer.
+const MIN_GZIP_BLOB_BYTES: u64 = 20;
+const GZIP_DEFLATE_MAGIC: [u8; 3] = [0x1f, 0x8b, 0x08];
 
 /// Result returned by [`FlatCasStore::put_blob`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +55,8 @@ pub struct PutBlobResult {
     pub digest: BlobDigest,
     /// Size of the stored gzip-compressed blob in bytes.
     pub compressed_bytes: u64,
-    /// `true` if a new blob was written; `false` if it was deduplicated.
+    /// `true` if a new blob was written (or a corrupt existing blob was replaced);
+    /// `false` if a verified existing blob was deduplicated.
     pub was_new: bool,
 }
 
@@ -322,22 +326,27 @@ impl FlatCasStore {
         let digest = sha256_digest(raw);
         let rel = blob_rel_path(&digest)?;
 
-        match fs.metadata(&self.root, &rel) {
+        let repairing_existing = match fs.metadata(&self.root, &rel) {
             Ok(meta) => {
-                return Ok(PutBlobResult {
-                    digest,
-                    compressed_bytes: meta.size,
-                    was_new: false,
-                });
+                if self.existing_blob_matches(fs, &rel, meta.size, raw, &digest)? {
+                    return Ok(PutBlobResult {
+                        digest,
+                        compressed_bytes: meta.size,
+                        was_new: false,
+                    });
+                }
+                true
             }
-            Err(FsError::NotFound) => {}
+            Err(FsError::NotFound) => false,
             Err(err) => return Err(CasError::Fs(err)),
-        }
+        };
 
         let compressed = compress_gzip(raw)?;
         let shard_dir = blob_shard_dir(&digest)?;
         fs.ensure_private_dir(&self.root, Some(&shard_dir))?;
-        if deferred {
+        // Use durable write_atomic when repairing a torn/corrupt existing blob;
+        // preserve deferred batched syncfs for normal new blob writes.
+        if deferred && !repairing_existing {
             fs.write_atomic_deferred(&self.root, &rel, &compressed, PRIVATE_FILE_MODE)?;
         } else {
             fs.write_atomic(&self.root, &rel, &compressed, PRIVATE_FILE_MODE)?;
@@ -348,6 +357,34 @@ impl FlatCasStore {
             compressed_bytes: compressed.len() as u64,
             was_new: true,
         })
+    }
+
+    fn existing_blob_matches<F: SafeFs>(
+        &self,
+        fs: &F,
+        rel: &CanonicalRelPath,
+        size: u64,
+        expected_raw: &[u8],
+        digest: &BlobDigest,
+    ) -> Result<bool, CasError> {
+        if size < MIN_GZIP_BLOB_BYTES {
+            return Ok(false);
+        }
+        let existing = match fs.read_file(&self.root, rel) {
+            Ok(bytes) => bytes,
+            Err(FsError::NotFound) => return Ok(false),
+            Err(err) => return Err(CasError::Fs(err)),
+        };
+        if (existing.len() as u64) < MIN_GZIP_BLOB_BYTES
+            || !existing.starts_with(&GZIP_DEFLATE_MAGIC)
+        {
+            return Ok(false);
+        }
+        match decompress_gzip_capped(&existing, expected_raw.len() as u64, digest) {
+            Ok(decoded) => Ok(decoded == expected_raw),
+            Err(CasError::Decompression { .. } | CasError::BlobTooLarge { .. }) => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 
     /// Reads, safely decompresses (enforcing `max_blob_bytes`), and re-hashes a stored blob.
