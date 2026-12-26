@@ -853,3 +853,36 @@ fn run_import_should_report_applied_count_and_skipped_symlink_warnings() {
         applied.warnings
     );
 }
+
+#[test]
+fn export_to_dir_should_refuse_overwrite_at_same_timestamp() {
+    let temp = TempDir::new().unwrap();
+    let ctx = test_ctx(&temp);
+    let opencode_dir = ctx.paths.config_root.join("opencode");
+    let sync_dir = temp.path().join("sync");
+    fs::create_dir_all(&opencode_dir).unwrap();
+    fs::write(opencode_dir.join("opencode.json"), r#"{"theme":"nord"}"#).unwrap();
+
+    let cipher = AgeCipher::new();
+    let (_identity, recipient) = bak_cas::generate_pq_keypair();
+    let input = ExportInput {
+        out: None,
+        to: Some(sync_dir.clone()),
+        recipient: Some(recipient),
+        passphrase_stdin: false,
+        plain_dir: false,
+        include_credentials: false,
+        confirm_credentials: false,
+        dry_run: false,
+    };
+    let now = 1_766_640_999i64;
+    let first = use_case_export(&ctx, &input, &cipher, now).unwrap();
+    assert_eq!(first.data.checksum_file_written, Some(true));
+    let bundle_name = first.data.bundle_filename.unwrap();
+    assert!(sync_dir.join(&bundle_name).exists());
+    assert!(sync_dir.join(format!("{bundle_name}.sha256")).exists());
+
+    let err = use_case_export(&ctx, &input, &cipher, now).unwrap_err();
+    assert_eq!(err.code, ErrorCode::ValidationError);
+    assert!(err.message.contains("already exists"));
+}

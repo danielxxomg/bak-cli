@@ -190,8 +190,11 @@ pub(crate) struct UndoArgs {
 #[derive(Debug, Args)]
 pub(crate) struct ExportArgs {
     /// Output bundle file path (or directory path when `--plain-dir` is set).
-    #[arg(long)]
-    pub(crate) out: PathBuf,
+    #[arg(long, required_unless_present = "to", conflicts_with = "to")]
+    pub(crate) out: Option<PathBuf>,
+    /// Destination directory for an immutable timestamped `age`-encrypted bundle and `.sha256` sidecar.
+    #[arg(long, conflicts_with_all = ["out", "plain_dir"])]
+    pub(crate) to: Option<PathBuf>,
     /// Hybrid post-quantum `age` public recipient (`age1pq1...`).
     #[arg(long)]
     pub(crate) recipient: Option<String>,

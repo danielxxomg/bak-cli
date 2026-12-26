@@ -78,6 +78,20 @@
         "skipped_credential_count": {
           "type": "integer",
           "minimum": 0
+        },
+        "bundle_filename": {
+          "description": "Immutable bundle basename emitted only for `--to <dir>` exports.",
+          "type": "string",
+          "minLength": 1
+        },
+        "bundle_sha256": {
+          "description": "Lowercase 64-hex SHA-256 digest of bundle ciphertext emitted only for `--to <dir>` exports.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "checksum_file_written": {
+          "description": "True when the companion `.sha256` sidecar was atomically written (emitted only for `--to <dir>`).",
+          "type": "boolean"
         }
       },
       "additionalProperties": false

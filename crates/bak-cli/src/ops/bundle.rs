@@ -17,8 +17,8 @@ use bak_cas::{
 use bak_core::{
     AppConfig, BlobDigest, BundleCipher, CanonicalRelPath, CaseFoldKey, CleanScanProof,
     CredentialExportAck, DecryptionSpec, EncryptionSpec, EntryKind, EntryMeta, ExportEntry,
-    ExportPlan, ImportLimits, RestoreToken, SafeFs, SecretBytes, SensitivityClass, SnapshotId,
-    SnapshotReason, SymlinkPolicy, classify_path,
+    ExportPlan, FsError, ImportLimits, RestoreToken, SafeFs, SecretBytes, SensitivityClass,
+    SnapshotId, SnapshotReason, SymlinkPolicy, classify_path,
 };
 use bak_os::OsFs;
 use zeroize::Zeroizing;
@@ -40,7 +40,9 @@ use crate::wire::{
 #[derive(Debug, Clone)]
 pub(crate) struct ExportInput {
     /// Destination bundle file or plain-dir path.
-    pub(crate) out: PathBuf,
+    pub(crate) out: Option<PathBuf>,
+    /// Optional immutable sync-folder destination directory (`age` encryption required).
+    pub(crate) to: Option<PathBuf>,
     /// Optional post-quantum `age` recipient string.
     pub(crate) recipient: Option<String>,
     /// Read passphrase from stdin when `true`.
@@ -96,7 +98,7 @@ pub(crate) fn use_case_export(
 
     if input.dry_run {
         let prepared = prepare_export_dry_run(ctx, &config, now_unix, &scanner)?;
-        return finish_export_dry_run(input, &prepared, include_creds);
+        return finish_export_dry_run(input, &prepared, include_creds, now_unix);
     }
 
     let store = ctx.ensure_store()?;
@@ -142,12 +144,16 @@ pub(crate) fn use_case_export(
     let prepared = load_export_from_manifest(ctx, &store, &manifest, &scanner)?;
 
     if input.plain_dir {
+        let out_path = input
+            .out
+            .as_deref()
+            .ok_or_else(|| CliError::validation("export plain dir: --out <dir> is required"))?;
         let proof = CleanScanProof::from_zero_hits(prepared.scan_hit_count)
             .map_err(|err| CliError::from(bak_core::CoreError::Export(err)))?;
         let plan =
             ExportPlan::new_excluding_credentials(prepared.snapshot_id.clone(), prepared.entries);
         let skipped = plan.skipped_credentials().len() as u64;
-        let out_root = AppContext::ensure_verified_dir(&input.out, "export plain dir")?;
+        let out_root = AppContext::ensure_verified_dir(out_path, "export plain dir")?;
         let entry_count = export_plain_dir(&store, &ctx.fs, &out_root, plan, proof)? as u64;
         return Ok(CommandOutput::new(ExportData {
             mode: "plain-dir",
@@ -158,12 +164,16 @@ pub(crate) fn use_case_export(
             ciphertext_bytes: None,
             contains_credentials: false,
             skipped_credential_count: skipped,
+            bundle_filename: None,
+            bundle_sha256: None,
+            checksum_file_written: None,
         }));
     }
 
     let spec = read_encryption_spec(input)?;
     let sealed = seal_export_plan(&prepared, spec, include_creds, input)?;
-    let (out_root, out_rel) = verify_file_location(&input.out, true)?;
+    let (out_root, out_rel, to_filename) =
+        resolve_export_destination(&ctx.fs, input, &prepared.snapshot_id, now_unix)?;
     let meta = match sealed {
         SealedExportPlan::Excluded(plan) => export_encrypted_bundle(
             &store,
@@ -187,6 +197,19 @@ pub(crate) fn use_case_export(
         )?,
     };
 
+    let (bundle_filename, bundle_sha256, checksum_file_written) =
+        if let Some(filename) = to_filename {
+            let hex = BlobDigest::sha256(meta.ciphertext_sha256).to_hex();
+            let sidecar_rel = CanonicalRelPath::parse(&format!("{filename}.sha256"))
+                .map_err(|err| CliError::validation(format!("export checksum sidecar: {err}")))?;
+            let sidecar_body = format!("{hex}  {filename}\n");
+            ctx.fs
+                .write_atomic(&out_root, &sidecar_rel, sidecar_body.as_bytes(), 0o600)?;
+            (Some(filename), Some(hex), Some(true))
+        } else {
+            (None, None, None)
+        };
+
     let mut warnings = Vec::new();
     if meta.contains_credentials {
         warnings.push("exported bundle contains credentials (encrypted with age)".to_owned());
@@ -202,6 +225,9 @@ pub(crate) fn use_case_export(
             ciphertext_bytes: Some(meta.ciphertext_bytes),
             contains_credentials: meta.contains_credentials,
             skipped_credential_count: meta.skipped_credentials.len() as u64,
+            bundle_filename,
+            bundle_sha256,
+            checksum_file_written,
         },
         warnings,
     ))
@@ -393,10 +419,60 @@ fn seal_export_plan(
     }
 }
 
+pub(crate) fn format_immutable_bundle_filename(
+    snapshot_id: &SnapshotId,
+    now_unix: i64,
+) -> Result<String, CliError> {
+    let ts = bak_cas::format_utc_timestamp(now_unix)?;
+    Ok(format!("bak-{}-{ts}.bakbundle.age", snapshot_id.as_str()))
+}
+
+fn resolve_export_destination<F: SafeFs>(
+    fs: &F,
+    input: &ExportInput,
+    snapshot_id: &SnapshotId,
+    now_unix: i64,
+) -> Result<(bak_core::VerifiedRoot, CanonicalRelPath, Option<String>), CliError> {
+    if let Some(ref to_dir) = input.to {
+        let filename = format_immutable_bundle_filename(snapshot_id, now_unix)?;
+        let out_root = AppContext::ensure_verified_dir(to_dir, "export destination")?;
+        let bundle_rel = CanonicalRelPath::parse(&filename)
+            .map_err(|err| CliError::validation(format!("export filename: {err}")))?;
+        let sidecar_rel = CanonicalRelPath::parse(&format!("{filename}.sha256"))
+            .map_err(|err| CliError::validation(format!("export checksum sidecar: {err}")))?;
+        match fs.metadata(&out_root, &bundle_rel) {
+            Err(FsError::NotFound) => {}
+            Ok(_) => {
+                return Err(CliError::validation_with_hint(
+                    "export destination: immutable bundle file already exists",
+                    "wait one second or choose another directory so existing backups are never overwritten",
+                ));
+            }
+            Err(err) => return Err(CliError::from(err)),
+        }
+        match fs.metadata(&out_root, &sidecar_rel) {
+            Err(FsError::NotFound) => {}
+            Ok(_) => {
+                return Err(CliError::validation(
+                    "export destination: checksum sidecar file already exists",
+                ));
+            }
+            Err(err) => return Err(CliError::from(err)),
+        }
+        return Ok((out_root, bundle_rel, Some(filename)));
+    }
+    let out_path = input.out.as_deref().ok_or_else(|| {
+        CliError::validation("export: either --out <file> or --to <dir> is required")
+    })?;
+    let (out_root, out_rel) = verify_file_location(out_path, true)?;
+    Ok((out_root, out_rel, None))
+}
+
 fn finish_export_dry_run(
     input: &ExportInput,
     prepared: &PreparedExport,
     include_creds: bool,
+    now_unix: i64,
 ) -> Result<CommandOutput<ExportData>, CliError> {
     if input.plain_dir {
         let proof = CleanScanProof::from_zero_hits(prepared.scan_hit_count)
@@ -416,11 +492,26 @@ fn finish_export_dry_run(
             ciphertext_bytes: None,
             contains_credentials: false,
             skipped_credential_count: skipped,
+            bundle_filename: None,
+            bundle_sha256: None,
+            checksum_file_written: None,
         }));
     }
 
     let spec = read_encryption_spec(input)?;
     let sealed_meta = seal_export_plan(prepared, spec, include_creds, input)?.into_sealed_payload();
+
+    let (bundle_filename, checksum_file_written) = if input.to.is_some() {
+        (
+            Some(format_immutable_bundle_filename(
+                &prepared.snapshot_id,
+                now_unix,
+            )?),
+            Some(false),
+        )
+    } else {
+        (None, None)
+    };
 
     let mut warnings = Vec::new();
     if sealed_meta.contains_credentials {
@@ -437,6 +528,9 @@ fn finish_export_dry_run(
             ciphertext_bytes: None,
             contains_credentials: sealed_meta.contains_credentials,
             skipped_credential_count: sealed_meta.skipped_credentials.len() as u64,
+            bundle_filename,
+            bundle_sha256: None,
+            checksum_file_written,
         },
         warnings,
     ))
@@ -661,6 +755,25 @@ pub(crate) fn use_case_import(
 /// Executes `bak doctor` (strictly read-only — never creates store dirs or mutates v1).
 ///
 fn validate_export_policy(config: &AppConfig, args: &ExportInput) -> Result<(), CliError> {
+    if args.out.is_some() && args.to.is_some() {
+        return Err(CliError::validation(
+            "export: specify only one of --out or --to",
+        ));
+    }
+    if args.out.is_none() && args.to.is_none() {
+        return Err(CliError::validation(
+            "export: specify --out <file> or --to <dir>",
+        ));
+    }
+    if args.to.is_some() && args.plain_dir {
+        return Err(CliError::encryption_required(
+            "export --to: mandatory age encryption is required (plain-dir is forbidden)",
+            Some(
+                "remove --plain-dir and pass --recipient <age1pq1...> or --passphrase-stdin"
+                    .to_owned(),
+            ),
+        ));
+    }
     if args.plain_dir {
         if config.include_credentials {
             return Err(CliError::encryption_required(

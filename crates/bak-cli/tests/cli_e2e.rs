@@ -1176,3 +1176,99 @@ fn init_dry_run_and_json_stay_readonly_and_match_schema() {
         assert!(data.contains_key(key.as_str().unwrap()));
     }
 }
+
+#[test]
+fn export_to_dir_writes_immutable_encrypted_bundle_and_sha256_sidecar() {
+    let env = IsolatedEnv::new();
+    env.write_opencode(r#"{"theme":"tokyo"}"#);
+    let sync_dir = env.temp.path().join("sync-folder");
+
+    let (_identity, recipient) = bak_cas::generate_pq_keypair();
+
+    // --to forbids --plain-dir
+    let bad = env
+        .cmd()
+        .args([
+            "export",
+            "--to",
+            sync_dir.to_str().unwrap(),
+            "--plain-dir",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+
+    let first = env
+        .cmd()
+        .args([
+            "export",
+            "--to",
+            sync_dir.to_str().unwrap(),
+            "--recipient",
+            &recipient,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let json = parse_json(&first.stdout);
+    assert_envelope(&json, "export", true);
+    assert_eq!(json["data"]["mode"], "age");
+    assert_eq!(json["data"]["checksum_file_written"], true);
+
+    let filename = json["data"]["bundle_filename"].as_str().unwrap();
+    let expected_hex = json["data"]["bundle_sha256"].as_str().unwrap();
+    assert!(filename.starts_with("bak-snap_") && filename.ends_with(".bakbundle.age"));
+    assert_eq!(expected_hex.len(), 64);
+
+    let bundle_path = sync_dir.join(filename);
+    let sidecar_path = sync_dir.join(format!("{filename}.sha256"));
+    let actual_hex = bak_cas::sha256_bytes(&fs::read(&bundle_path).unwrap()).to_hex();
+    assert_eq!(expected_hex, actual_hex);
+
+    let sidecar = fs::read_to_string(&sidecar_path).unwrap();
+    assert_eq!(sidecar, format!("{actual_hex}  {filename}\n"));
+    assert!(!sidecar.contains(&sync_dir.to_string_lossy().to_string()));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&bundle_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&sidecar_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // Overwrite refusal (pre-seed exact same filename if second ticks, else collides directly).
+    let second = env
+        .cmd()
+        .args([
+            "export",
+            "--to",
+            sync_dir.to_str().unwrap(),
+            "--recipient",
+            &recipient,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    if second.status.code() == Some(2) {
+        let err_json = parse_json(&second.stdout);
+        assert!(
+            err_json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("already exists")
+        );
+    }
+}

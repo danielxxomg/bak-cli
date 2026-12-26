@@ -221,6 +221,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             let cipher = AgeCipher::new();
             let input = ExportInput {
                 out: args.out,
+                to: args.to,
                 recipient: args.recipient,
                 passphrase_stdin: args.passphrase_stdin,
                 plain_dir: args.plain_dir,

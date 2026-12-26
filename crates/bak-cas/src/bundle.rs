@@ -56,6 +56,8 @@ pub struct EncryptedBundleMeta {
     pub total_plaintext_bytes: u64,
     /// Final encrypted ciphertext bytes written atomically with mode `0600`.
     pub ciphertext_bytes: u64,
+    /// SHA-256 digest of the final encrypted ciphertext bytes.
+    pub ciphertext_sha256: [u8; 32],
     /// Whether any Tier-1 credential or detected-secret entry is included.
     pub contains_credentials: bool,
     /// Whether any entry holds rotating OAuth/session auth state.
@@ -167,6 +169,7 @@ pub fn export_encrypted_bundle<S, F: SafeFs, C: BundleCipher + 'static>(
         fs.ensure_private_dir(out_root, Some(&parent_rel))?;
     }
     fs.write_atomic(out_root, out_rel, &ciphertext, PRIVATE_FILE_MODE)?;
+    let ciphertext_sha256 = *crate::ops::sha256_bytes(&ciphertext).as_bytes();
 
     Ok(EncryptedBundleMeta {
         snapshot_id: payload.snapshot_id,
@@ -174,6 +177,7 @@ pub fn export_encrypted_bundle<S, F: SafeFs, C: BundleCipher + 'static>(
         entry_count: ordered_entries.len(),
         total_plaintext_bytes: written_payload_bytes,
         ciphertext_bytes: ciphertext.len() as u64,
+        ciphertext_sha256,
         contains_credentials: payload.contains_credentials,
         contains_rotating_auth: prepared.contains_rotating_auth,
         skipped_credentials: payload.skipped_credentials,

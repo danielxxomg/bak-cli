@@ -771,6 +771,15 @@ pub(crate) struct ExportData {
     pub(crate) contains_credentials: bool,
     /// Number of policy-skipped credential files.
     pub(crate) skipped_credential_count: u64,
+    /// Immutable bundle basename emitted only when exporting with `--to <dir>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bundle_filename: Option<String>,
+    /// Lowercase hex SHA-256 of ciphertext emitted only when exporting with `--to <dir>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bundle_sha256: Option<String>,
+    /// Whether the `.sha256` sidecar was written (emitted only with `--to <dir>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) checksum_file_written: Option<bool>,
 }
 
 /// Payload for `bak schedule --json`.
