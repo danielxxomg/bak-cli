@@ -1,9 +1,14 @@
 //! Doctor, native scheduler, synchronous hook, and read-only config use cases.
 
 use super::status::{
-    build_scheduler_doctor_check, build_store_permissions_check, inspect_scheduler_wire,
+    build_scheduler_doctor_check, build_store_permissions_check, inspect_scheduler_outcome,
 };
-use super::{MAX_HOOK_STDIN_BYTES, acquire_store_lock, interval_to_seconds, symlink_policy_str};
+use super::{
+    BrokenSymlinkOutcome, ConfigOutcome, DoctorCheckOutcome, DoctorCheckStatusOutcome,
+    DoctorOutcome, HookInfoOutcome, HookSnippetOutcome, MAX_HOOK_STDIN_BYTES,
+    OmarchyExclusionsOutcome, ScheduleOutcome, SchedulerBackendOutcome, UseCaseOutput,
+    acquire_store_lock, interval_to_seconds, symlink_policy_str,
+};
 use std::io::{self, Read};
 
 use bak_cas::{SnapshotRequest, create_snapshot};
@@ -19,10 +24,7 @@ use crate::collect::{
     collect_authored_entries, detect_tracked_agents, match_watched_hook_path,
     scan_symlinks_readonly,
 };
-use crate::wire::{
-    CliError, CommandOutput, ConfigData, DoctorCheckWire, DoctorData, ErrorCode, HookDecision,
-    HookInfoData, HookSnippetWire, OmarchyExclusionsWire, ScheduleData, WireCheckStatus,
-};
+use crate::wire::{CliError, ErrorCode, WireCheckStatus, WireSchedulerBackend};
 
 /// Delivery-agnostic schedule action.
 #[derive(Debug, Clone)]
@@ -121,24 +123,24 @@ pub(crate) struct ConfigInput {
     clippy::too_many_lines,
     reason = "doctor runs all read-only health, exclusion, and symlink checks"
 )]
-pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<DoctorData> {
+pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> UseCaseOutput<DoctorOutcome> {
     let mut checks = Vec::new();
     let mut warnings = Vec::new();
 
     let (config, config_ok) = match ctx.load_config_readonly() {
         Ok(cfg) => {
-            checks.push(DoctorCheckWire {
+            checks.push(DoctorCheckOutcome {
                 id: "config-schema".to_owned(),
-                status: WireCheckStatus::Pass,
+                status: DoctorCheckStatusOutcome::Pass,
                 message: "bak/v2/config.toml validated cleanly in read-only mode".to_owned(),
                 hint: None,
             });
             (cfg, true)
         }
         Err(err) => {
-            checks.push(DoctorCheckWire {
+            checks.push(DoctorCheckOutcome {
                 id: "config-schema".to_owned(),
-                status: WireCheckStatus::Fail,
+                status: DoctorCheckStatusOutcome::Fail,
                 message: err.message,
                 hint: Some("fix bak/v2/config.toml syntax or remove unknown fields".to_owned()),
             });
@@ -151,16 +153,16 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
         build_store_permissions_check(ctx.paths.store_dir.exists(), &mode, &mut warnings);
     checks.push(store_check);
 
-    let sched = inspect_scheduler_wire(ctx, now_unix, &mut warnings);
+    let sched = inspect_scheduler_outcome(ctx, now_unix, &mut warnings);
     let sched_disabled = warnings
         .iter()
         .any(|w| w == "scheduler is installed but disabled");
     checks.push(build_scheduler_doctor_check(&sched, sched_disabled));
 
     let detected_agents = detect_tracked_agents(&ctx.paths, &ctx.env_overrides);
-    checks.push(DoctorCheckWire {
+    checks.push(DoctorCheckOutcome {
         id: "detected-agents".to_owned(),
-        status: WireCheckStatus::Pass,
+        status: DoctorCheckStatusOutcome::Pass,
         message: if detected_agents.is_empty() {
             "no supported agent harness directories detected yet".to_owned()
         } else {
@@ -173,12 +175,24 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
         hint: None,
     });
 
+    let mut sdl_checks = Vec::new();
     crate::doctor_checks::collect_silent_data_loss_checks(
         ctx,
         &detected_agents,
-        &mut checks,
+        &mut sdl_checks,
         &mut warnings,
     );
+    checks.extend(sdl_checks.into_iter().map(|c| DoctorCheckOutcome {
+        id: c.id,
+        status: match c.status {
+            WireCheckStatus::Pass => DoctorCheckStatusOutcome::Pass,
+            WireCheckStatus::Warn => DoctorCheckStatusOutcome::Warn,
+            WireCheckStatus::Fail => DoctorCheckStatusOutcome::Fail,
+            WireCheckStatus::Skip => DoctorCheckStatusOutcome::Skip,
+        },
+        message: c.message,
+        hint: c.hint,
+    }));
 
     let enabled_at = AppContext::format_enabled_at_unix(&config, now_unix);
     if config.include_credentials {
@@ -187,16 +201,16 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
             enabled_at.as_deref().unwrap_or("unknown")
         );
         warnings.push(msg.clone());
-        checks.push(DoctorCheckWire {
+        checks.push(DoctorCheckOutcome {
             id: "credential-policy".to_owned(),
-            status: WireCheckStatus::Warn,
+            status: DoctorCheckStatusOutcome::Warn,
             message: msg,
             hint: Some("exports still require --include-credentials, --confirm-credentials, and age encryption".to_owned()),
         });
     } else {
-        checks.push(DoctorCheckWire {
+        checks.push(DoctorCheckOutcome {
             id: "credential-policy".to_owned(),
-            status: WireCheckStatus::Pass,
+            status: DoctorCheckStatusOutcome::Pass,
             message: "credentials: excluded (default)".to_owned(),
             hint: None,
         });
@@ -205,9 +219,9 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
     let v1_detected = ctx.paths.v1_legacy_config_hint.exists();
     if v1_detected {
         warnings.push("legacy bak v1 config detected; left untouched".to_owned());
-        checks.push(DoctorCheckWire {
+        checks.push(DoctorCheckOutcome {
             id: "legacy-v1-config".to_owned(),
-            status: WireCheckStatus::Warn,
+            status: DoctorCheckStatusOutcome::Warn,
             message: "legacy bak v1 config detected and left untouched in read-only mode"
                 .to_owned(),
             hint: Some(
@@ -223,9 +237,9 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
             symlink_report.broken_symlinks.len()
         );
         warnings.push(msg.clone());
-        checks.push(DoctorCheckWire {
+        checks.push(DoctorCheckOutcome {
             id: "broken-symlinks".to_owned(),
-            status: WireCheckStatus::Warn,
+            status: DoctorCheckStatusOutcome::Warn,
             message: msg,
             hint: Some(
                 "remove or repair the dangling link in the listed harness directory".to_owned(),
@@ -233,7 +247,7 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
         });
     }
 
-    let omarchy_exclusions = OmarchyExclusionsWire {
+    let omarchy_exclusions = OmarchyExclusionsOutcome {
         detected: symlink_report.omarchy_detected,
         skipped_symlink_count: symlink_report.omarchy_skipped_count,
         account_store_excluded: true,
@@ -248,15 +262,23 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
     let healthy = config_ok
         && checks
             .iter()
-            .all(|check| !matches!(check.status, WireCheckStatus::Fail));
+            .all(|check| !matches!(check.status, DoctorCheckStatusOutcome::Fail));
 
-    CommandOutput::with_warnings(
-        DoctorData {
+    UseCaseOutput::with_warnings(
+        DoctorOutcome {
             healthy,
             checks,
             v1_detected_read_only: v1_detected,
             omarchy_exclusions,
-            broken_symlinks: symlink_report.broken_symlinks,
+            broken_symlinks: symlink_report
+                .broken_symlinks
+                .into_iter()
+                .map(|s| BrokenSymlinkOutcome {
+                    path: s.path,
+                    agent: s.agent,
+                    reason: s.reason,
+                })
+                .collect(),
             include_credentials: config.include_credentials,
             include_credentials_enabled_at: enabled_at,
         },
@@ -272,8 +294,13 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
 pub(crate) fn use_case_schedule(
     ctx: &AppContext,
     input: &ScheduleInput,
-) -> Result<CommandOutput<ScheduleData>, CliError> {
-    let backend = ctx.scheduler_backend();
+) -> Result<UseCaseOutput<ScheduleOutcome>, CliError> {
+    let backend = match ctx.scheduler_backend() {
+        WireSchedulerBackend::SystemdUser => SchedulerBackendOutcome::SystemdUser,
+        WireSchedulerBackend::Launchd => SchedulerBackendOutcome::Launchd,
+        WireSchedulerBackend::TaskScheduler => SchedulerBackendOutcome::TaskScheduler,
+        WireSchedulerBackend::None => SchedulerBackendOutcome::None,
+    };
     let scheduler = NativeScheduler::for_paths(&ctx.paths);
 
     match &input.action {
@@ -304,7 +331,7 @@ pub(crate) fn use_case_schedule(
                 interval_seconds: Some(interval_secs),
                 last_run_unix: None,
             });
-            Ok(CommandOutput::new(ScheduleData {
+            Ok(UseCaseOutput::new(ScheduleOutcome {
                 action: "install",
                 profile: slug.as_str().to_owned(),
                 backend,
@@ -319,7 +346,7 @@ pub(crate) fn use_case_schedule(
             scheduler
                 .remove(&slug)
                 .map_err(|err| CliError::from(bak_core::CoreError::Scheduler(err)))?;
-            Ok(CommandOutput::new(ScheduleData {
+            Ok(UseCaseOutput::new(ScheduleOutcome {
                 action: "remove",
                 profile: slug.as_str().to_owned(),
                 backend,
@@ -346,7 +373,7 @@ pub(crate) fn use_case_schedule(
                 ScheduleStatus::NotInstalled => (false, Some(false), None),
                 ScheduleStatus::Unknown => (false, None, None),
             };
-            Ok(CommandOutput::new(ScheduleData {
+            Ok(UseCaseOutput::new(ScheduleOutcome {
                 action: "status",
                 profile: slug.as_str().to_owned(),
                 backend,
@@ -369,7 +396,7 @@ pub(crate) fn use_case_hook_event(
     ctx: &AppContext,
     input: &HookEventInput,
     now_unix: i64,
-) -> (HookDecision, u8) {
+) -> ((&'static str, Option<String>), u8) {
     let mut raw = Vec::new();
     let cap = (MAX_HOOK_STDIN_BYTES as u64) + 1;
     if io::stdin().lock().take(cap).read_to_end(&mut raw).is_err() {
@@ -390,7 +417,7 @@ pub(crate) fn handle_hook_event_bytes(
     explicit_agent: Option<&str>,
     fail_closed: bool,
     now_unix: i64,
-) -> (HookDecision, u8) {
+) -> ((&'static str, Option<String>), u8) {
     if raw.len() > MAX_HOOK_STDIN_BYTES {
         return hook_error_response(fail_closed, "hook stdin payload exceeds 256 KiB cap");
     }
@@ -427,7 +454,7 @@ pub(crate) fn handle_hook_event_bytes(
 pub(crate) fn use_case_hook_info(
     ctx: &AppContext,
     input: &HookInfoInput,
-) -> Result<CommandOutput<HookInfoData>, CliError> {
+) -> Result<UseCaseOutput<HookInfoOutcome>, CliError> {
     let config = ctx.load_config_readonly()?;
     match input {
         HookInfoInput::Install { agent } => {
@@ -441,14 +468,14 @@ pub(crate) fn use_case_hook_info(
                 ],
             };
             let snippets = agents.iter().copied().map(build_hook_snippet).collect();
-            Ok(CommandOutput::new(HookInfoData {
+            Ok(UseCaseOutput::new(HookInfoOutcome {
                 action: "install",
                 debounce_seconds: config.debounce_seconds,
                 volatile_debounce_seconds: config.volatile_debounce_seconds,
                 snippets,
             }))
         }
-        HookInfoInput::Status => Ok(CommandOutput::new(HookInfoData {
+        HookInfoInput::Status => Ok(UseCaseOutput::new(HookInfoOutcome {
             action: "status",
             debounce_seconds: config.debounce_seconds,
             volatile_debounce_seconds: config.volatile_debounce_seconds,
@@ -466,21 +493,21 @@ pub(crate) fn use_case_config(
     ctx: &AppContext,
     input: &ConfigInput,
     now_unix: i64,
-) -> Result<CommandOutput<ConfigData>, CliError> {
+) -> Result<UseCaseOutput<ConfigOutcome>, CliError> {
     let mut config = ctx.load_config_readonly()?;
     match &input.action {
         ConfigAction::Show => {
             let warnings = AppContext::credential_warning_at(&config, now_unix)
                 .into_iter()
                 .collect();
-            Ok(CommandOutput::with_warnings(
-                config_to_wire("show", &config, None, None, now_unix),
+            Ok(UseCaseOutput::with_warnings(
+                config_to_outcome("show", &config, None, None, now_unix),
                 warnings,
             ))
         }
         ConfigAction::Get { key } => {
             let value = get_config_value(&config, key)?;
-            Ok(CommandOutput::new(config_to_wire(
+            Ok(UseCaseOutput::new(config_to_outcome(
                 "get",
                 &config,
                 Some(key.clone()),
@@ -499,8 +526,8 @@ pub(crate) fn use_case_config(
                 Vec::new()
             };
             let normalized = get_config_value(&config, key)?;
-            Ok(CommandOutput::with_warnings(
-                config_to_wire(
+            Ok(UseCaseOutput::with_warnings(
+                config_to_outcome(
                     "set",
                     &config,
                     Some(key.clone()),
@@ -588,20 +615,17 @@ pub(crate) fn extract_hook_candidates(raw: &[u8]) -> Vec<String> {
     out
 }
 
-const fn allow_decision() -> HookDecision {
-    HookDecision {
-        decision: "allow",
-        reason: None,
-    }
+const fn allow_decision() -> (&'static str, Option<String>) {
+    ("allow", None)
 }
 
-fn hook_error_response(fail_closed: bool, message: &str) -> (HookDecision, u8) {
+fn hook_error_response(fail_closed: bool, message: &str) -> ((&'static str, Option<String>), u8) {
     if fail_closed {
         (
-            HookDecision {
-                decision: "block",
-                reason: Some(format!("bak pre-edit snapshot failed: {message}")),
-            },
+            (
+                "block",
+                Some(format!("bak pre-edit snapshot failed: {message}")),
+            ),
             2,
         )
     } else {
@@ -610,7 +634,7 @@ fn hook_error_response(fail_closed: bool, message: &str) -> (HookDecision, u8) {
     }
 }
 
-pub(crate) fn build_hook_snippet(agent: HookAgent) -> HookSnippetWire {
+pub(crate) fn build_hook_snippet(agent: HookAgent) -> HookSnippetOutcome {
     let id = hook_agent_id(agent);
     let (target_path, snippet) = match agent {
         HookAgent::Claude => (
@@ -634,7 +658,7 @@ pub(crate) fn build_hook_snippet(agent: HookAgent) -> HookSnippetWire {
                 .to_owned(),
         ),
     };
-    HookSnippetWire {
+    HookSnippetOutcome {
         agent: id,
         target_path,
         snippet,
@@ -728,14 +752,14 @@ fn apply_config_set(
         .map_err(|err| CliError::from(bak_core::CoreError::Config(err)))
 }
 
-fn config_to_wire(
+fn config_to_outcome(
     action: &'static str,
     config: &AppConfig,
     key: Option<String>,
     value: Option<String>,
     now_unix: i64,
-) -> ConfigData {
-    ConfigData {
+) -> ConfigOutcome {
+    ConfigOutcome {
         action,
         include_credentials: config.include_credentials,
         include_credentials_enabled_at: AppContext::format_enabled_at_unix(config, now_unix),

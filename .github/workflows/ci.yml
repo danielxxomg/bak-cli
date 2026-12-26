@@ -198,5 +198,47 @@ jobs:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
 
-      - name: Enforce workspace line coverage floor
-        run: cargo llvm-cov --workspace --locked --summary-only --fail-under-lines 80
+      - name: Enforce workspace and per-crate line coverage floors
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo llvm-cov --workspace --locked --json --output-path "$RUNNER_TEMP/llvm-cov.json"
+          python3 - "$RUNNER_TEMP/llvm-cov.json" <<'PY'
+          import collections, json, sys
+          data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+          report = data["data"][0]
+          totals = report["totals"]["lines"]
+          ws_pct = 100.0 * totals["covered"] / totals["count"] if totals["count"] else 100.0
+
+          by_crate = collections.defaultdict(lambda: [0, 0])
+          for entry in report["files"]:
+              norm = entry["filename"].replace("\\", "/")
+              marker = "/crates/"
+              if marker not in norm:
+                  continue
+              crate = norm.split(marker, 1)[1].split("/", 1)[0]
+              lines = entry["summary"]["lines"]
+              by_crate[crate][0] += lines["covered"]
+              by_crate[crate][1] += lines["count"]
+
+          floors = {
+              "bak-core": 95.0,
+              "bak-cas": 85.0,
+              "bak-os": 80.0,
+          }
+          print(f"workspace: {ws_pct:.2f}% ({totals['covered']}/{totals['count']}) [floor 80.0%]")
+          failed = []
+          if ws_pct < 80.0:
+              failed.append(f"workspace {ws_pct:.2f}% < 80.0%")
+          for crate in sorted(by_crate):
+              cov, cnt = by_crate[crate]
+              pct = 100.0 * cov / cnt if cnt else 100.0
+              floor = floors.get(crate)
+              label = f" [floor {floor:.1f}%]" if floor is not None else ""
+              print(f"  {crate}: {pct:.2f}% ({cov}/{cnt}){label}")
+              if floor is not None and pct < floor:
+                  failed.append(f"{crate} {pct:.2f}% < {floor:.1f}%")
+          if failed:
+              print("coverage floor failure: " + ", ".join(failed), file=sys.stderr)
+              sys.exit(1)
+          PY

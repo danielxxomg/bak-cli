@@ -1,0 +1,9 @@
+# Statically link the MSVC C runtime for portable Windows release binaries
+# so clean sandboxes (e.g. WinGet validation) do not crash with 0xC0000135
+# (STATUS_DLL_NOT_FOUND) when VCRUNTIME140.dll is absent.
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

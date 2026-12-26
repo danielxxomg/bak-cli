@@ -4,8 +4,10 @@ use super::restore::{
     ApplyPolicy, apply_targets_with_rollback, capture_safety_snapshot_multi,
     classify_restore_action, is_safe_symlink_target, live_state_fp_item,
 };
-use super::wire_map::restore_action_to_wire;
-use super::{MAX_PASSPHRASE_BYTES, acquire_store_lock, mint_token_digest, parse_digest_hex};
+use super::{
+    ExportOutcome, ImportFileOutcome, ImportOutcome, MAX_PASSPHRASE_BYTES, RestorePhaseOutcome,
+    UseCaseOutput, acquire_store_lock, mint_token_digest, parse_digest_hex,
+};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -30,9 +32,7 @@ use crate::collect::{
     PendingTokenRecord, agent_for_canonical_path, collect_authored_entries, consume_pending_token,
     find_pending_token, placeholder_target_for_path, read_live_state, save_pending_token,
 };
-use crate::wire::{
-    CliError, CommandOutput, ErrorCode, ExportData, ImportData, ImportFileWire, WireRestorePhase,
-};
+use crate::wire::{CliError, ErrorCode};
 
 /// Delivery-agnostic input for `bak export`.
 #[expect(
@@ -93,7 +93,7 @@ pub(crate) fn use_case_export(
     input: &ExportInput,
     cipher: &(impl BundleCipher + 'static),
     now_unix: i64,
-) -> Result<CommandOutput<ExportData>, CliError> {
+) -> Result<UseCaseOutput<ExportOutcome>, CliError> {
     let config = ctx.load_config_readonly()?;
     validate_export_policy(&config, input)?;
 
@@ -159,7 +159,7 @@ pub(crate) fn use_case_export(
         let skipped = plan.skipped_credentials().len() as u64;
         let out_root = AppContext::ensure_verified_dir(out_path, "export plain dir")?;
         let entry_count = export_plain_dir(&store, &ctx.fs, &out_root, plan, proof)? as u64;
-        return Ok(CommandOutput::new(ExportData {
+        return Ok(UseCaseOutput::new(ExportOutcome {
             mode: "plain-dir",
             snapshot_id: prepared.snapshot_id.as_str().to_owned(),
             dry_run: false,
@@ -278,8 +278,8 @@ pub(crate) fn use_case_export(
         warnings.push("exported bundle contains credentials (encrypted with age)".to_owned());
     }
 
-    Ok(CommandOutput::with_warnings(
-        ExportData {
+    Ok(UseCaseOutput::with_warnings(
+        ExportOutcome {
             mode: "age",
             snapshot_id: prepared.snapshot_id.as_str().to_owned(),
             dry_run: false,
@@ -550,7 +550,7 @@ fn finish_export_dry_run(
     prepared: &PreparedExport,
     include_creds: bool,
     now_unix: i64,
-) -> Result<CommandOutput<ExportData>, CliError> {
+) -> Result<UseCaseOutput<ExportOutcome>, CliError> {
     if input.plain_dir {
         let proof = CleanScanProof::from_zero_hits(prepared.scan_hit_count)
             .map_err(|err| CliError::from(bak_core::CoreError::Export(err)))?;
@@ -560,7 +560,7 @@ fn finish_export_dry_run(
         );
         let skipped = plan.skipped_credentials().len() as u64;
         let entry_count = plan.into_plain_dir_plan(proof).len() as u64;
-        return Ok(CommandOutput::new(ExportData {
+        return Ok(UseCaseOutput::new(ExportOutcome {
             mode: "plain-dir",
             snapshot_id: prepared.snapshot_id.as_str().to_owned(),
             dry_run: true,
@@ -595,8 +595,8 @@ fn finish_export_dry_run(
         warnings.push("exported bundle contains credentials (encrypted with age)".to_owned());
     }
 
-    Ok(CommandOutput::with_warnings(
-        ExportData {
+    Ok(UseCaseOutput::with_warnings(
+        ExportOutcome {
             mode: "age",
             snapshot_id: prepared.snapshot_id.as_str().to_owned(),
             dry_run: true,
@@ -628,7 +628,7 @@ pub(crate) fn use_case_import(
     input: &ImportInput,
     cipher: &impl BundleCipher,
     now_fn: impl FnOnce() -> i64,
-) -> Result<CommandOutput<ImportData>, CliError> {
+) -> Result<UseCaseOutput<ImportOutcome>, CliError> {
     let config = ctx.load_config_readonly()?;
     let filtered_agents = validate_import_agents(&input.agents)?;
     let spec = read_decryption_spec(input)?;
@@ -723,9 +723,9 @@ pub(crate) fn use_case_import(
         if mapped_target.is_none() {
             external_override_target = true;
         }
-        preview_files.push(ImportFileWire {
+        preview_files.push(ImportFileOutcome {
             path: staged.entry.path.as_str().to_owned(),
-            action: restore_action_to_wire(action),
+            action,
             is_credential,
             mapped_target,
         });
@@ -796,9 +796,9 @@ pub(crate) fn use_case_import(
         env_warnings.push(format!(
             "dry-run only: pass --confirm-token {token_str} to apply import"
         ));
-        return Ok(CommandOutput::with_warnings(
-            ImportData {
-                phase: WireRestorePhase::Preview,
+        return Ok(UseCaseOutput::with_warnings(
+            ImportOutcome {
+                phase: RestorePhaseOutcome::Preview,
                 target_snapshot_id: imported.snapshot_id.as_str().to_owned(),
                 confirm_token: Some(token_str),
                 expires_at: Some(expires_at),
@@ -899,9 +899,9 @@ pub(crate) fn use_case_import(
     consume_pending_token(&store, ctx.fs, provided, now_unix)?;
     warnings.extend(skipped_symlink_warnings);
 
-    Ok(CommandOutput::with_warnings(
-        ImportData {
-            phase: WireRestorePhase::Applied,
+    Ok(UseCaseOutput::with_warnings(
+        ImportOutcome {
+            phase: RestorePhaseOutcome::Applied,
             target_snapshot_id: imported.snapshot_id.as_str().to_owned(),
             confirm_token: None,
             expires_at: None,

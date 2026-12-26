@@ -34,8 +34,10 @@ pub(crate) use restore::{
 };
 pub(crate) use status::{use_case_list, use_case_snap, use_case_status};
 pub(crate) use wire_map::{
-    diff_outcome_to_wire, list_outcome_to_wire, restore_outcome_to_wire, scheduler_outcome_to_wire,
-    snap_outcome_to_wire, status_outcome_to_wire,
+    config_outcome_to_wire, diff_outcome_to_wire, doctor_outcome_to_wire, export_outcome_to_wire,
+    hook_decision_to_wire, hook_info_outcome_to_wire, hook_snippet_outcome_to_wire,
+    import_outcome_to_wire, list_outcome_to_wire, restore_outcome_to_wire,
+    schedule_outcome_to_wire, snap_outcome_to_wire, status_outcome_to_wire,
 };
 
 pub(crate) const MAX_HOOK_STDIN_BYTES: usize = 256 * 1024;
@@ -401,6 +403,206 @@ pub(crate) struct RestoreOutcome {
     pub(crate) files: Vec<RestoreFileOutcome>,
     /// Non-fatal warnings scoped to the restore payload.
     pub(crate) warnings: Vec<String>,
+}
+
+/// Plain result returned by [`use_case_export`].
+#[derive(Debug, Clone)]
+pub(crate) struct ExportOutcome {
+    /// Export mode (`age` or `plain-dir`).
+    pub(crate) mode: &'static str,
+    /// Source snapshot ID exported.
+    pub(crate) snapshot_id: String,
+    /// Whether this was a dry-run validation only.
+    pub(crate) dry_run: bool,
+    /// Number of entries exported.
+    pub(crate) entry_count: u64,
+    /// Total plaintext payload bytes.
+    pub(crate) plaintext_bytes: u64,
+    /// Encrypted ciphertext bytes written (`None` for `plain-dir` or dry-run).
+    pub(crate) ciphertext_bytes: Option<u64>,
+    /// Whether credential-flagged files are included.
+    pub(crate) contains_credentials: bool,
+    /// Number of policy-skipped credential files.
+    pub(crate) skipped_credential_count: u64,
+    /// Immutable bundle basename emitted when exporting with `--to <dir>`.
+    pub(crate) bundle_filename: Option<String>,
+    /// Lowercase hex SHA-256 of ciphertext emitted when exporting with `--to <dir>`.
+    pub(crate) bundle_sha256: Option<String>,
+    /// Whether the `.sha256` sidecar was written (emitted with `--to <dir>`).
+    pub(crate) checksum_file_written: Option<bool>,
+}
+
+/// Single file entry inside [`ImportOutcome`].
+#[derive(Debug, Clone)]
+pub(crate) struct ImportFileOutcome {
+    /// Canonical relative path.
+    pub(crate) path: String,
+    /// Planned or applied action.
+    pub(crate) action: RestoreActionOutcome,
+    /// Whether entry is credential-flagged.
+    pub(crate) is_credential: bool,
+    /// Redacted placeholder target (`{{HOME}}/...`, `{{CONFIG}}/...`, `{{DATA}}/...`).
+    pub(crate) mapped_target: Option<String>,
+}
+
+/// Plain result returned by [`use_case_import`].
+#[derive(Debug, Clone)]
+pub(crate) struct ImportOutcome {
+    /// Preview or applied phase.
+    pub(crate) phase: RestorePhaseOutcome,
+    /// Target snapshot ID from the bundle header.
+    pub(crate) target_snapshot_id: String,
+    /// Confirmation token emitted only in preview phase.
+    pub(crate) confirm_token: Option<String>,
+    /// UTC expiry timestamp emitted only in preview phase.
+    pub(crate) expires_at: Option<String>,
+    /// Pre-restore safety snapshot ID emitted only in applied phase.
+    pub(crate) safety_snapshot_id: Option<String>,
+    /// Number of entries actually written/applied (`0` in preview phase).
+    pub(crate) restored_count: u64,
+    /// Number of credential-flagged entries skipped.
+    pub(crate) skipped_credential_count: u64,
+    /// Per-file entries with optional placeholder remap targets.
+    pub(crate) files: Vec<ImportFileOutcome>,
+    /// Non-fatal warnings scoped to the import payload.
+    pub(crate) warnings: Vec<String>,
+    /// Source OS platform recorded in the bundle header, when present.
+    pub(crate) source_platform: Option<String>,
+    /// Destination OS platform receiving the import.
+    pub(crate) target_platform: Option<String>,
+    /// Agent slugs selected via `--agent`, when filtered.
+    pub(crate) filtered_agents: Option<Vec<String>>,
+}
+
+/// Delivery-agnostic health check status returned by [`use_case_doctor`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DoctorCheckStatusOutcome {
+    /// Check passed.
+    Pass,
+    /// Non-fatal warning.
+    Warn,
+    /// Health check failed.
+    Fail,
+    /// Check skipped (not applicable).
+    Skip,
+}
+
+/// Single health check result inside [`DoctorOutcome`].
+#[derive(Debug, Clone)]
+pub(crate) struct DoctorCheckOutcome {
+    /// Stable lowercase identifier.
+    pub(crate) id: String,
+    /// Outcome status.
+    pub(crate) status: DoctorCheckStatusOutcome,
+    /// Concise contextual message.
+    pub(crate) message: String,
+    /// Optional remediation hint.
+    pub(crate) hint: Option<String>,
+}
+
+/// Omarchy exclusion summary inside [`DoctorOutcome`].
+#[derive(Debug, Clone)]
+pub(crate) struct OmarchyExclusionsOutcome {
+    /// Whether Omarchy config or stock symlinks were detected.
+    pub(crate) detected: bool,
+    /// Count of stock Omarchy symlinks skipped.
+    pub(crate) skipped_symlink_count: u64,
+    /// True when Tier-0 account stores are hard-excluded unconditionally.
+    pub(crate) account_store_excluded: bool,
+    /// Active exclusion rules.
+    pub(crate) rules: Vec<String>,
+}
+
+/// Dangling symlink record inside [`DoctorOutcome`].
+#[derive(Debug, Clone)]
+pub(crate) struct BrokenSymlinkOutcome {
+    /// Canonical relative path of the dangling symlink.
+    pub(crate) path: String,
+    /// Owning agent ID, if known.
+    pub(crate) agent: Option<String>,
+    /// Redacted explanation.
+    pub(crate) reason: String,
+}
+
+/// Plain result returned by [`use_case_doctor`].
+#[derive(Debug, Clone)]
+pub(crate) struct DoctorOutcome {
+    /// True when zero checks failed.
+    pub(crate) healthy: bool,
+    /// Individual health checks.
+    pub(crate) checks: Vec<DoctorCheckOutcome>,
+    /// True when legacy v1 `bak/config.json` was detected (never mutated).
+    pub(crate) v1_detected_read_only: bool,
+    /// Omarchy stock symlink and Tier-0 account store exclusions.
+    pub(crate) omarchy_exclusions: OmarchyExclusionsOutcome,
+    /// Broken symlinks detected without dereferencing targets.
+    pub(crate) broken_symlinks: Vec<BrokenSymlinkOutcome>,
+    /// Effective credential opt-in status.
+    pub(crate) include_credentials: bool,
+    /// RFC 3339 UTC timestamp when opt-in was enabled.
+    pub(crate) include_credentials_enabled_at: Option<String>,
+}
+
+/// Plain result returned by [`use_case_schedule`].
+#[derive(Debug, Clone)]
+pub(crate) struct ScheduleOutcome {
+    /// Scheduler action (`install`, `remove`, `status`).
+    pub(crate) action: &'static str,
+    /// Validated profile slug.
+    pub(crate) profile: String,
+    /// Platform scheduler backend.
+    pub(crate) backend: SchedulerBackendOutcome,
+    /// Whether the timer is currently installed.
+    pub(crate) installed: bool,
+    /// Whether the timer is enabled.
+    pub(crate) enabled: Option<bool>,
+    /// Configured run interval in seconds, when known.
+    pub(crate) interval_seconds: Option<u64>,
+}
+
+/// Single hook configuration snippet returned by [`build_hook_snippet`] and [`use_case_hook_info`].
+#[derive(Debug, Clone)]
+pub(crate) struct HookSnippetOutcome {
+    /// Agent identifier.
+    pub(crate) agent: &'static str,
+    /// Canonical relative target config path.
+    pub(crate) target_path: &'static str,
+    /// Ready-to-use JSON snippet for the agent's hook config.
+    pub(crate) snippet: String,
+}
+
+/// Plain result returned by [`use_case_hook_info`].
+#[derive(Debug, Clone)]
+pub(crate) struct HookInfoOutcome {
+    /// Action (`install` or `status`).
+    pub(crate) action: &'static str,
+    /// Active normal debounce window in seconds.
+    pub(crate) debounce_seconds: u64,
+    /// Active volatile debounce window in seconds (`.claude.json`).
+    pub(crate) volatile_debounce_seconds: u64,
+    /// Agent hook snippet payloads when `action == "install"`.
+    pub(crate) snippets: Vec<HookSnippetOutcome>,
+}
+
+/// Plain result returned by [`use_case_config`].
+#[derive(Debug, Clone)]
+pub(crate) struct ConfigOutcome {
+    /// Action (`show`, `get`, or `set`).
+    pub(crate) action: &'static str,
+    /// Effective credential opt-in status.
+    pub(crate) include_credentials: bool,
+    /// RFC 3339 UTC timestamp when opt-in was enabled.
+    pub(crate) include_credentials_enabled_at: Option<String>,
+    /// Normal debounce window in seconds.
+    pub(crate) debounce_seconds: u64,
+    /// Volatile debounce window in seconds.
+    pub(crate) volatile_debounce_seconds: u64,
+    /// Symlink policy label.
+    pub(crate) symlink_policy: String,
+    /// Optional queried/updated key name.
+    pub(crate) key: Option<String>,
+    /// Optional queried/updated value.
+    pub(crate) value: Option<String>,
 }
 
 pub(crate) fn acquire_store_lock(

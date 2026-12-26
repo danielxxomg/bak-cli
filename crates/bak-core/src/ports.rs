@@ -319,8 +319,12 @@ mod tests {
     #[test]
     fn cipher_specs_should_redact_passphrase_and_identity() {
         let enc = EncryptionSpec::Passphrase(SecretBytes::new(b"pw".to_vec()));
+        let enc_rec = EncryptionSpec::Recipient("age1pq1test".to_owned());
         let dec = DecryptionSpec::Identity(SecretBytes::new(b"AGE-SECRET-KEY-1".to_vec()));
+        let dec_pw = DecryptionSpec::Passphrase(SecretBytes::new(b"pw".to_vec()));
         assert_eq!(format!("{enc:?}"), "Passphrase([REDACTED])");
+        assert_eq!(format!("{enc_rec:?}"), "Recipient(\"age1pq1test\")");
         assert_eq!(format!("{dec:?}"), "Identity([REDACTED])");
+        assert_eq!(format!("{dec_pw:?}"), "Passphrase([REDACTED])");
     }
 }

@@ -981,6 +981,42 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn types_accessors_and_error_paths_cover_edge_cases() {
+        let root = VerifiedRoot::from_checked_string("/tmp/bak-root".to_owned()).unwrap();
+        assert_eq!(root.as_str(), "/tmp/bak-root");
+        assert_eq!(root.as_ref(), "/tmp/bak-root");
+
+        let empty_secret = SecretBytes::new(Vec::new());
+        assert!(empty_secret.is_empty());
+        assert_eq!(empty_secret.len(), 0);
+        let non_empty = SecretBytes::new(b"abc".to_vec());
+        assert!(!non_empty.is_empty());
+        assert_eq!(non_empty.len(), 3);
+        assert_eq!(non_empty.as_bytes(), b"abc");
+
+        assert!(SnapshotId::parse("snap_20260229T000000Z_abcdef12").is_err());
+        assert!(SnapshotId::parse("snap_20240229T235959Z_abcdef12").is_ok());
+        assert!(SnapshotId::parse("snap_20260431T000000Z_abcdef12").is_err());
+        assert!(SnapshotId::parse("snap_20260101T240000Z_abcdef12").is_err());
+        assert!(SnapshotId::parse("snap_2026abcdT000000Z_abcdef12").is_err());
+        assert!(SnapshotId::parse("snap_20260101_000000Z_abcdef12").is_err());
+
+        let fp = BlobDigest::sha256([0xAB; 32]);
+        assert_eq!(fp.short_hex8(), "abababab");
+        assert!(BlobDigest::parse_hex(HashAlgorithm::Sha256, "ABCD").is_err());
+        assert!(BlobDigest::parse_hex(HashAlgorithm::Sha256, &"z".repeat(64)).is_err());
+        let tok = RestoreToken::from_digest(&fp, 1_000, fp);
+        assert_eq!(tok.live_fingerprint(), &fp);
+        assert!(!tok.matches("ctok_short"));
+        assert!(!tok.matches("ctok_0000000000000000"));
+
+        let path = CanonicalRelPath::parse("settings.json").unwrap();
+        assert_eq!(path.parent(), None);
+        assert_eq!(path.file_name(), "settings.json");
+        assert_eq!(path.extension(), Some("json"));
+    }
+
     proptest! {
         #[test]
         fn canonical_rel_path_rejects_parent_traversal_anywhere(

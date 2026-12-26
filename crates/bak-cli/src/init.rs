@@ -10,7 +10,7 @@ use std::io::{self, BufRead, Write};
 use bak_core::{ProfileSlug, ScheduleInterval, ScheduleStatus, Scheduler};
 
 use crate::app::{AppContext, SchedulerMeta};
-use crate::ops::{HookAgent, build_hook_snippet};
+use crate::ops::{HookAgent, build_hook_snippet, hook_snippet_outcome_to_wire};
 use crate::wire::{CliError, CommandOutput, ErrorCode, HookSnippetWire, InitData};
 
 const MCP_SNIPPET: &str = r#"{"mcpServers":{"bak":{"command":"bak","args":["mcp"]}}}"#;
@@ -164,7 +164,7 @@ fn collect_hook_snippets(detected_agents: &[String]) -> Vec<HookSnippetWire> {
         ("gemini", HookAgent::Gemini),
     ] {
         if detected_agents.is_empty() || detected_agents.iter().any(|a| a == id) {
-            snippets.push(build_hook_snippet(agent));
+            snippets.push(hook_snippet_outcome_to_wire(build_hook_snippet(agent)));
         }
     }
     snippets

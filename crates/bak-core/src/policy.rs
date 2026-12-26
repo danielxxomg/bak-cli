@@ -391,6 +391,22 @@ mod tests {
             SensitivityClass::CredentialFile { .. }
         ));
         assert!(matches!(
+            classify_path(&custom, &["**/custom-token.dat"]),
+            SensitivityClass::CredentialFile { .. }
+        ));
+        assert!(matches!(
+            classify_path(&custom, &[".cursor/*.dat"]),
+            SensitivityClass::CredentialFile { .. }
+        ));
+        assert!(matches!(
+            classify_path(&custom, &[".cursor/**"]),
+            SensitivityClass::CredentialFile { .. }
+        ));
+        assert!(matches!(
+            classify_path(&rel(".config/opencode/auth.json.bak"), &[]),
+            SensitivityClass::CredentialFile { .. }
+        ));
+        assert!(matches!(
             classify_path(&rel(".config/opencode/opencode.json"), &[]),
             SensitivityClass::Clean
         ));
@@ -398,6 +414,14 @@ mod tests {
             classify_path(&rel("notes/cookies"), &[]),
             SensitivityClass::Clean
         ));
+        assert!(!is_omarchy_stock_symlink(
+            "/home/user/.config/omarchy/custom"
+        ));
+        assert!(!has_extension(".env", "json"));
+        assert!(has_extension("foo.json", "json"));
+        assert!(wildcard_match("exact", "exact"));
+        assert!(!wildcard_match("exact", "other"));
+        assert!(!wildcard_match("a*b*c", "axc"));
     }
 
     #[test]

@@ -1149,4 +1149,204 @@ mod tests {
             Err(SchedulerError::Backend { .. })
         ));
     }
+
+    #[test]
+    fn launchd_install_status_remove_and_interval_variants_work_with_fake_runner() {
+        let dir = TempDir::new().unwrap();
+        let agents_dir = dir.path().join("LaunchAgents");
+        let sched = LaunchdScheduler::new(agents_dir.clone());
+        let s = slug("mac-1");
+        let calls: RefCell<Vec<CommandSpec>> = RefCell::new(Vec::new());
+
+        let hourly =
+            LaunchdScheduler::render_plist(&s, ScheduleInterval::Hourly, "/bin/bak").unwrap();
+        assert!(hourly.contains("<key>Minute</key>"));
+        let daily = LaunchdScheduler::render_plist(
+            &s,
+            ScheduleInterval::Daily {
+                hour: 7,
+                minute: 45,
+            },
+            "/bin/bak",
+        )
+        .unwrap();
+        assert!(daily.contains("<integer>7</integer>"));
+        assert!(daily.contains("<integer>45</integer>"));
+
+        sched
+            .install_with(
+                &s,
+                ScheduleInterval::Minutes(30),
+                "/usr/local/bin/bak",
+                |spec| {
+                    calls.borrow_mut().push(spec.clone());
+                    Ok(CommandOutput {
+                        success: true,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    })
+                },
+            )
+            .unwrap();
+        assert!(agents_dir.join("com.bak.mac-1.plist").exists());
+        assert_eq!(calls.borrow()[0].args[0], "unload");
+        assert_eq!(calls.borrow()[1].args[0], "load");
+
+        assert_eq!(
+            sched.status_with(&s, |_| Ok(CommandOutput {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            })),
+            ScheduleStatus::Installed {
+                enabled: true,
+                interval: None,
+            }
+        );
+        assert_eq!(
+            sched.status_with(&s, |_| Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            })),
+            ScheduleStatus::Installed {
+                enabled: false,
+                interval: None,
+            }
+        );
+        assert_eq!(
+            sched.status_with(&s, |_| Err(SchedulerError::Unsupported)),
+            ScheduleStatus::Unknown
+        );
+
+        sched
+            .remove_with(&s, |_| {
+                Ok(CommandOutput {
+                    success: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            })
+            .unwrap();
+        assert!(!agents_dir.join("com.bak.mac-1.plist").exists());
+        assert_eq!(
+            sched.status_with(&s, |_| Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            })),
+            ScheduleStatus::NotInstalled
+        );
+    }
+
+    #[test]
+    fn task_scheduler_install_status_remove_and_interval_variants_work_with_fake_runner() {
+        let dir = TempDir::new().unwrap();
+        let state_dir = dir.path().join("state");
+        let sched = TaskScheduler::new(state_dir.clone());
+        let s = slug("win-1");
+        let calls: RefCell<Vec<CommandSpec>> = RefCell::new(Vec::new());
+
+        let mins = TaskScheduler::render_xml(&s, ScheduleInterval::Minutes(15), "bak.exe").unwrap();
+        assert!(mins.contains("PT15M"));
+        let hourly = TaskScheduler::render_xml(&s, ScheduleInterval::Hourly, "bak.exe").unwrap();
+        assert!(hourly.contains("PT1H"));
+
+        sched
+            .install_with(&s, ScheduleInterval::Hourly, "C:\\bak\\bak.exe", |spec| {
+                calls.borrow_mut().push(spec.clone());
+                Ok(CommandOutput {
+                    success: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            })
+            .unwrap();
+        assert!(state_dir.join("bak-win-1.xml").exists());
+        assert_eq!(calls.borrow()[0].program, "schtasks.exe");
+        assert_eq!(calls.borrow()[0].args[0], "/Create");
+
+        assert_eq!(
+            TaskScheduler::status_with(&s, |_| Ok(CommandOutput {
+                success: true,
+                stdout: "Status: Running\n".to_owned(),
+                stderr: String::new(),
+            })),
+            ScheduleStatus::Installed {
+                enabled: true,
+                interval: None,
+            }
+        );
+        assert_eq!(
+            TaskScheduler::status_with(&s, |_| Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            })),
+            ScheduleStatus::NotInstalled
+        );
+        assert_eq!(
+            TaskScheduler::status_with(&s, |_| Err(SchedulerError::Unsupported)),
+            ScheduleStatus::Unknown
+        );
+        assert_eq!(
+            TaskScheduler::parse_query_output("Status: UnknownState\n"),
+            ScheduleStatus::Unknown
+        );
+        assert_eq!(
+            TaskScheduler::parse_query_output("NoStatusLineHere\n"),
+            ScheduleStatus::Unknown
+        );
+
+        sched
+            .remove_with(&s, |_| {
+                Ok(CommandOutput {
+                    success: true,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            })
+            .unwrap();
+        assert!(!state_dir.join("bak-win-1.xml").exists());
+        assert!(
+            sched
+                .remove_with(&s, |_| Ok(CommandOutput {
+                    success: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }))
+                .is_ok()
+        );
+
+        let err = sched.install_with(&s, ScheduleInterval::Hourly, "bak.exe", |_| {
+            Ok(CommandOutput {
+                success: false,
+                stdout: String::new(),
+                stderr: "access denied".to_owned(),
+            })
+        });
+        assert!(err.is_err());
+
+        // Exercise NativeScheduler::for_paths on all 3 platforms without invoking OS binaries.
+        for platform in [OsPlatform::Linux, OsPlatform::MacOs, OsPlatform::Windows] {
+            let paths = EnvPaths {
+                platform,
+                home_dir: dir.path().join("home"),
+                config_root: dir.path().join("config"),
+                data_root: dir.path().join("data"),
+                state_root: dir.path().join("state"),
+                config_file: dir.path().join("config/bak/v2/config.toml"),
+                store_dir: dir.path().join("data/bak/v2/store"),
+                state_dir: dir.path().join("state/bak/v2"),
+                v1_legacy_config_hint: dir.path().join("config/bak/config.json"),
+            };
+            let native = NativeScheduler::for_paths(&paths);
+            assert!(matches!(
+                (platform, native),
+                (OsPlatform::Linux, NativeScheduler::Systemd(_))
+                    | (OsPlatform::MacOs, NativeScheduler::Launchd(_))
+                    | (OsPlatform::Windows, NativeScheduler::WindowsTask(_))
+            ));
+        }
+    }
 }
