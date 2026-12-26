@@ -31,6 +31,16 @@ struct IsolatedEnv {
     claude_dir: PathBuf,
 }
 
+fn cleared_bak_cmd() -> Command {
+    let mut cmd = Command::cargo_bin("bak").unwrap();
+    cmd.env_clear();
+    // Preserve LLVM_PROFILE_FILE so cargo-llvm-cov collects subprocess coverage.
+    if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
+        cmd.env("LLVM_PROFILE_FILE", profile);
+    }
+    cmd
+}
+
 impl IsolatedEnv {
     fn new() -> Self {
         let temp = TempDir::new().unwrap();
@@ -65,9 +75,8 @@ impl IsolatedEnv {
     }
 
     fn cmd(&self) -> Command {
-        let mut cmd = Command::cargo_bin("bak").unwrap();
-        cmd.env_clear()
-            .env("HOME", &self.home)
+        let mut cmd = cleared_bak_cmd();
+        cmd.env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env("XDG_CONFIG_HOME", &self.xdg_config)
             .env("XDG_DATA_HOME", &self.xdg_data)
@@ -990,11 +999,7 @@ fn snap_should_skip_oversized_authored_files_with_warning() {
 
 #[test]
 fn bare_bak_should_print_help_and_exit_zero() {
-    let out = Command::cargo_bin("bak")
-        .unwrap()
-        .env_clear()
-        .output()
-        .unwrap();
+    let out = cleared_bak_cmd().output().unwrap();
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1059,12 +1064,7 @@ fn scheduled_if_changed_snap_should_update_scheduler_heartbeat() {
 #[test]
 fn export_and_import_should_not_expose_passphrase_prompt() {
     for sub in ["export", "import"] {
-        let help = Command::cargo_bin("bak")
-            .unwrap()
-            .env_clear()
-            .args([sub, "--help"])
-            .output()
-            .unwrap();
+        let help = cleared_bak_cmd().args([sub, "--help"]).output().unwrap();
         assert_eq!(help.status.code(), Some(0));
         let stdout = String::from_utf8_lossy(&help.stdout);
         assert!(
