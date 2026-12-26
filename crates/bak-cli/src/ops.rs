@@ -1084,14 +1084,6 @@ pub(crate) fn run_export(
     args: &ExportArgs,
 ) -> Result<CommandOutput<ExportData>, CliError> {
     let config = ctx.load_config_readonly()?;
-    if args.passphrase_prompt {
-        return Err(CliError::new(
-            ErrorCode::UnsupportedOperation,
-            "export: interactive passphrase prompt is unavailable without echo-free tty support",
-            false,
-            Some("use --passphrase-stdin or --recipient <age1pq1...>".to_owned()),
-        ));
-    }
     validate_export_policy(&config, args)?;
 
     let now_unix = AppContext::now_unix();
@@ -1462,14 +1454,6 @@ pub(crate) fn run_import(
     args: &ImportArgs,
 ) -> Result<CommandOutput<RestoreData>, CliError> {
     let config = ctx.load_config_readonly()?;
-    if args.passphrase_prompt {
-        return Err(CliError::new(
-            ErrorCode::UnsupportedOperation,
-            "import: interactive passphrase prompt is unavailable without echo-free tty support",
-            false,
-            Some("use --passphrase-stdin or --identity <file>".to_owned()),
-        ));
-    }
     let spec = read_decryption_spec(args)?;
     let (in_root, in_rel) = verify_file_location(&args.path, false)?;
     let cipher = AgeCipher::new();
@@ -4893,7 +4877,6 @@ mod tests {
                 path: bundle_path.clone(),
                 identity: Some(id_path.clone()),
                 passphrase_stdin: false,
-                passphrase_prompt: false,
                 include_credentials: false,
                 dry_run: true,
                 confirm_token: None,
@@ -4909,7 +4892,6 @@ mod tests {
                 path: bundle_path,
                 identity: Some(id_path),
                 passphrase_stdin: false,
-                passphrase_prompt: false,
                 include_credentials: false,
                 dry_run: false,
                 confirm_token: Some(token),

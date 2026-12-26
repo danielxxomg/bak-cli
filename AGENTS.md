@@ -17,7 +17,7 @@ bak-cli (bin `bak`, sync `fn main`, feature `mcp` default-on)
   └── bak-core (pure domain, type-states, newtypes, zero I/O)
 ```
 - `bak-core` MUST NOT depend on `std::fs`, `std::env`, `std::process`, `tokio`, `rmcp`, `clap`, `serde_json`, `age`, `rustix`, or `windows-sys`.
-- Keep only **3 real trait seams** in `bak-core`: `SafeFs`, `Scheduler`, and `BundleCipher`. Do not add single-implementation traits.
+- Keep only **3 domain trait seams** in `bak-core`: `SafeFs`, `Scheduler`, and `BundleCipher`. The sole 4th trait is the `BakService` adapter boundary in `bak-mcp` (implemented by `bak-cli` so `bak-mcp` stays free of `bak-cas`/`bak-os`). Do not add single-implementation traits.
 - `tokio` MUST NOT boot outside `Command::Mcp`; `bak hook` remains 100% synchronous (`<20 ms`).
 - Config loading MUST be strictly read-only (never migrate or write on read). Use `bak/v2/config.toml`; never mutate v1 `~/.config/bak/`.
 
@@ -26,7 +26,7 @@ bak-cli (bin `bak`, sync `fn main`, feature `mcp` default-on)
 - No `unwrap()`, `expect()`, or `panic!` in production code (tests exempt via `clippy.toml`).
 - Use `#[expect(clippy::..., reason = "...")]`, never bare `#[allow(...)]`.
 - Enable `missing_docs = "deny"` on all crates; document `# Errors` and `# Safety`.
-- Use `thiserror` v2 in library crates and `anyhow` only in `bak-cli`.
+- Use `thiserror` v2 in library crates and `CliError` in `bak-cli` (no `anyhow` dependency).
 - Error messages start lowercase, include operation context, and never contain secrets, tokens, or raw usernames/home paths.
 - Keep `tracing` output on `stderr` only so `--json` and MCP stdio remain clean.
 - Release profile uses `panic = "unwind"` for clean temp-file/lock drop cleanup.

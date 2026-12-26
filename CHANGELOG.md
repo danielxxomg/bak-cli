@@ -19,7 +19,7 @@ First stable GA release of the `bak` v2 clean-slate Rust rewrite, promoted to Gi
 
 ### Changed
 
-- **Clean Architecture 10/10 decoupling (`480b3c2`):** decoupled MCP adapter use cases from CLI internals in `crates/bak-cli/src/mcp_adapter.rs` and `crates/bak-cli/src/ops.rs`, keeping the strict 5-crate DAG and 3 trait seams (`SafeFs`, `Scheduler`, `BundleCipher`).
+- **Use-case decoupling (`480b3c2`):** decoupled MCP adapter use cases from CLI internals in `crates/bak-cli/src/mcp_adapter.rs` and `crates/bak-cli/src/ops.rs`, keeping the strict 5-crate DAG, 3 domain trait seams in `bak-core` (`SafeFs`, `Scheduler`, `BundleCipher`), and the `BakService` adapter boundary in `bak-mcp`.
 - **Explicit bundle cipher finalization (`863ddb7`):** updated `AgeCipher` and bundle export in `crates/bak-cas/src/bundle.rs` to use `encrypt_writer_checked` and explicitly call finalization so sink/footer errors are surfaced rather than swallowed on drop.
 - **GA release metadata:** bumped workspace and internal crate path dependencies to `2.0.0`, updated `server.json` to `2.0.0` (active GA, removing `releaseChannel: "prerelease"`), and aligned `README.md` and `docs/RELEASE.md`.
 

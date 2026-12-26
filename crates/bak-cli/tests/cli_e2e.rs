@@ -1055,3 +1055,21 @@ fn scheduled_if_changed_snap_should_update_scheduler_heartbeat() {
         "expected last_run_unix > {stale_ts}, got {meta_after}"
     );
 }
+
+#[test]
+fn export_and_import_should_not_expose_passphrase_prompt() {
+    for sub in ["export", "import"] {
+        let help = Command::cargo_bin("bak")
+            .unwrap()
+            .env_clear()
+            .args([sub, "--help"])
+            .output()
+            .unwrap();
+        assert_eq!(help.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&help.stdout);
+        assert!(
+            !stdout.contains("--passphrase-prompt"),
+            "{sub} --help still advertises unimplemented --passphrase-prompt"
+        );
+    }
+}

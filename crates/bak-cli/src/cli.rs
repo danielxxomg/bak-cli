@@ -196,9 +196,6 @@ pub(crate) struct ExportArgs {
     /// Read encryption passphrase from stdin (never passed on argv).
     #[arg(long)]
     pub(crate) passphrase_stdin: bool,
-    /// Prompt interactively for an encryption passphrase (requires echo-free TTY input).
-    #[arg(long)]
-    pub(crate) passphrase_prompt: bool,
     /// Export unencrypted files into a directory (allowed only when credentials are OFF and scan finds zero secrets).
     #[arg(long)]
     pub(crate) plain_dir: bool,
@@ -231,9 +228,6 @@ pub(crate) struct ImportArgs {
     /// Read decryption passphrase from stdin (never passed on argv).
     #[arg(long)]
     pub(crate) passphrase_stdin: bool,
-    /// Prompt interactively for a decryption passphrase.
-    #[arg(long)]
-    pub(crate) passphrase_prompt: bool,
     /// Explicitly allow importing credential-flagged entries from the bundle.
     #[arg(long)]
     pub(crate) include_credentials: bool,

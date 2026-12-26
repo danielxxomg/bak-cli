@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 # Template only: render to danielxxomg.bak.installer.yaml with __VERSION__ and uppercase 64-hex __SHA256_*_UPPER__ from checksums.txt.
 
 PackageIdentifier: danielxxomg.bak
@@ -19,4 +19,4 @@ Installers:
     InstallerUrl: https://github.com/danielxxomg/bak-cli/releases/download/v__VERSION__/bak-__VERSION__-aarch64-pc-windows-msvc.zip
     InstallerSha256: __SHA256_WINDOWS_ARM64_UPPER__
 ManifestType: installer
-ManifestVersion: 1.10.0
+ManifestVersion: 1.28.0
