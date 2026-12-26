@@ -36,6 +36,7 @@ struct MockState {
     remove_calls: usize,
     lock_calls: usize,
     read_calls: usize,
+    blob_read_calls: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -121,6 +122,11 @@ impl MockFs {
         st.remove_calls = 0;
         st.lock_calls = 0;
         st.read_calls = 0;
+        st.blob_read_calls = 0;
+    }
+
+    pub(crate) fn blob_read_calls(&self) -> usize {
+        self.state.lock().unwrap().blob_read_calls
     }
 
     pub(crate) fn mutation_counts(&self) -> (usize, usize, usize, usize) {
@@ -138,6 +144,9 @@ impl SafeFs for MockFs {
     fn read_file(&self, root: &VerifiedRoot, rel: &CanonicalRelPath) -> Result<Vec<u8>, FsError> {
         let mut st = self.state.lock().unwrap();
         st.read_calls += 1;
+        if rel.as_str().starts_with("blobs/sha256/") {
+            st.blob_read_calls += 1;
+        }
         match st.nodes.get(&full_key(root.as_str(), rel.as_str())) {
             Some(Node::File { data, .. }) => Ok(data.clone()),
             Some(Node::Symlink { .. }) => Err(FsError::SymlinkRefused),

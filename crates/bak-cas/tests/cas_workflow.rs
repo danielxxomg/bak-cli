@@ -628,6 +628,166 @@ fn put_blob_deferred_should_replace_truncated_zero_filled_and_tampered_blobs() {
 }
 
 #[test]
+fn create_snapshot_should_not_reread_committed_unchanged_blobs_on_single_file_change() {
+    let fs = MockFs::new();
+    let store = FlatCasStore::new(store_root());
+    let cfg = AppConfig::default();
+
+    let mut entries: Vec<SnapshotInputEntry> = (0..100)
+        .map(|idx| {
+            let body = format!(r#"{{"index":{idx},"payload":"unchanged-config-content"}}"#);
+            reg_entry(&format!("agents/f{idx:03}.json"), body.as_bytes(), 0o600, 100)
+        })
+        .collect();
+    entries.push(reg_entry("agents/changing.json", br#"{"v":1}"#, 0o600, 100));
+
+    let snap1 = create_snapshot(
+        &store,
+        &fs,
+        SnapshotRequest {
+            reason: SnapshotReason::Manual,
+            label: Some("base"),
+            now_unix: 1_766_640_100,
+            if_changed: true,
+            config: &cfg,
+            entries: entries.clone(),
+        },
+    )
+    .unwrap();
+    assert!(snap1.created);
+    assert_eq!(snap1.new_blobs, 101);
+
+    // Mutate only 1 file; all 100 unchanged blobs are already in the committed manifest.
+    entries.pop();
+    entries.push(reg_entry("agents/changing.json", br#"{"v":2}"#, 0o600, 101));
+    fs.reset_counters();
+
+    let snap2 = create_snapshot(
+        &store,
+        &fs,
+        SnapshotRequest {
+            reason: SnapshotReason::Manual,
+            label: Some("one-edit"),
+            now_unix: 1_766_640_101,
+            if_changed: true,
+            config: &cfg,
+            entries,
+        },
+    )
+    .unwrap();
+    assert!(snap2.created);
+    assert_eq!(snap2.new_blobs, 1);
+    assert_eq!(
+        fs.blob_read_calls(),
+        0,
+        "unchanged blobs referenced by the latest committed manifest must not be re-read/decompressed"
+    );
+}
+
+#[test]
+fn create_snapshot_should_repair_uncommitted_torn_blob_without_manifest_entry() {
+    let fs = MockFs::new();
+    let store = FlatCasStore::new(store_root());
+    let cfg = AppConfig::default();
+
+    let snap1 = create_snapshot(
+        &store,
+        &fs,
+        SnapshotRequest {
+            reason: SnapshotReason::Manual,
+            label: Some("base"),
+            now_unix: 1_766_640_200,
+            if_changed: true,
+            config: &cfg,
+            entries: vec![reg_entry("agents/base.json", br#"{"base":true}"#, 0o600, 10)],
+        },
+    )
+    .unwrap();
+    assert!(snap1.created);
+
+    // Plant a truncated gzip blob at the content-addressed path of an uncommitted file
+    // (simulating a crash between renameat and syncfs/put_manifest).
+    let raw = br#"{"crashed":"before-manifest-commit","padding":"0123456789abcdef"}"#;
+    let digest = sha256_bytes(raw);
+    let hex = digest.to_hex();
+    let blob_path = format!("blobs/sha256/{}/{hex}.gz", &hex[..2]);
+    let seeded = store.put_blob(&fs, raw).unwrap();
+    let valid_gz = fs.raw_read(store.root(), &blob_path).unwrap();
+    fs.seed_file(
+        store.root(),
+        &blob_path,
+        &valid_gz[..valid_gz.len() - 4],
+        0o600,
+    );
+    assert_eq!(seeded.digest, digest);
+
+    let snap2 = create_snapshot(
+        &store,
+        &fs,
+        SnapshotRequest {
+            reason: SnapshotReason::Manual,
+            label: Some("recover"),
+            now_unix: 1_766_640_201,
+            if_changed: true,
+            config: &cfg,
+            entries: vec![
+                reg_entry("agents/base.json", br#"{"base":true}"#, 0o600, 10),
+                reg_entry("agents/crash.json", raw, 0o600, 11),
+            ],
+        },
+    )
+    .unwrap();
+    assert!(snap2.created);
+    assert_eq!(snap2.new_blobs, 1);
+    assert_eq!(store.get_blob_verified(&fs, &digest).unwrap(), raw.as_slice());
+}
+
+#[test]
+fn create_snapshot_should_repair_committed_blob_if_below_min_gzip_size() {
+    let fs = MockFs::new();
+    let store = FlatCasStore::new(store_root());
+    let cfg = AppConfig::default();
+
+    let raw = br#"{"committed":"then-zeroed"}"#;
+    let digest = sha256_bytes(raw);
+    let hex = digest.to_hex();
+    let blob_path = format!("blobs/sha256/{}/{hex}.gz", &hex[..2]);
+
+    let snap1 = create_snapshot(
+        &store,
+        &fs,
+        SnapshotRequest {
+            reason: SnapshotReason::Manual,
+            label: Some("base"),
+            now_unix: 1_766_640_300,
+            if_changed: true,
+            config: &cfg,
+            entries: vec![reg_entry("agents/a.json", raw, 0o600, 10)],
+        },
+    )
+    .unwrap();
+    assert!(snap1.created);
+
+    fs.seed_file(store.root(), &blob_path, b"", 0o600);
+    let snap2 = create_snapshot(
+        &store,
+        &fs,
+        SnapshotRequest {
+            reason: SnapshotReason::Manual,
+            label: Some("repair"),
+            now_unix: 1_766_640_301,
+            if_changed: false,
+            config: &cfg,
+            entries: vec![reg_entry("agents/a.json", raw, 0o600, 10)],
+        },
+    )
+    .unwrap();
+    assert!(snap2.created);
+    assert_eq!(snap2.new_blobs, 1);
+    assert_eq!(store.get_blob_verified(&fs, &digest).unwrap(), raw.as_slice());
+}
+
+#[test]
 fn load_config_is_strictly_read_only_and_save_config_round_trips() {
     let fs = MockFs::new();
     let root = config_root();

@@ -351,11 +351,18 @@ pub fn create_snapshot<F: SafeFs>(
 
     prepared.sort_by_key(|a| a.0.path.case_fold_key());
 
+    let latest_manifest = store
+        .list_manifests(fs, 1, None)?
+        .manifests
+        .into_iter()
+        .next();
+
     if req.if_changed
-        && let Some(existing_id) = find_dedup_snapshot(store, fs, &prepared)?
+        && let Some(prev) = latest_manifest.as_ref()
+        && is_dedup_snapshot(prev, &prepared)
     {
         return Ok(SnapshotOutcome {
-            snapshot_id: Some(existing_id),
+            snapshot_id: Some(prev.snapshot_id.clone()),
             created: false,
             deduped_snapshot: true,
             file_count: prepared.len(),
@@ -367,7 +374,11 @@ pub fn create_snapshot<F: SafeFs>(
         });
     }
 
-    let persisted = persist_snapshot_blobs(store, fs, prepared)?;
+    let committed_digests: HashSet<BlobDigest> = latest_manifest
+        .into_iter()
+        .flat_map(|m| m.entries.into_iter().filter_map(|e| e.digest))
+        .collect();
+    let persisted = persist_snapshot_blobs(store, fs, prepared, &committed_digests)?;
     let placeholder_id = SnapshotId::new(&format_utc_timestamp(req.now_unix)?, "00000000")
         .map_err(CoreError::from)?;
     let mut manifest = StoredManifest {
@@ -487,15 +498,10 @@ fn filter_snapshot_entries(
     })
 }
 
-fn find_dedup_snapshot<F: SafeFs>(
-    store: &FlatCasStore,
-    fs: &F,
+fn is_dedup_snapshot(
+    prev: &StoredManifest,
     prepared: &[(SnapshotInputEntry, Option<BlobDigest>)],
-) -> Result<Option<SnapshotId>, CasError> {
-    let latest = store.list_manifests(fs, 1, None)?;
-    let Some(prev) = latest.manifests.first() else {
-        return Ok(None);
-    };
+) -> bool {
     let live_fp_items: Vec<(CaseFoldKey, EntryKind, Option<BlobDigest>)> = prepared
         .iter()
         .map(|(e, d)| (e.path.case_fold_key(), e.kind.clone(), *d))
@@ -505,17 +511,14 @@ fn find_dedup_snapshot<F: SafeFs>(
         .iter()
         .map(|e| (e.path.case_fold_key(), e.to_entry_kind(), e.digest))
         .collect();
-    if compute_live_fingerprint(&prev_items) == compute_live_fingerprint(&live_fp_items) {
-        Ok(Some(prev.snapshot_id.clone()))
-    } else {
-        Ok(None)
-    }
+    compute_live_fingerprint(&prev_items) == compute_live_fingerprint(&live_fp_items)
 }
 
 fn persist_snapshot_blobs<F: SafeFs>(
     store: &FlatCasStore,
     fs: &F,
     prepared: Vec<(SnapshotInputEntry, Option<BlobDigest>)>,
+    committed_digests: &HashSet<BlobDigest>,
 ) -> Result<PersistedEntries, CasError> {
     let mut new_blobs = 0usize;
     let mut compressed_bytes_written = 0u64;
@@ -527,7 +530,13 @@ fn persist_snapshot_blobs<F: SafeFs>(
         let (kind, symlink_target, size) = match &entry.kind {
             EntryKind::Regular => {
                 let raw = entry.bytes.as_deref().unwrap_or(&[]);
-                let stored = store.put_blob_deferred(fs, raw)?;
+                // Blobs already referenced by the latest committed manifest survived
+                // `sync_root`; skip full decompression on them while keeping the size guard.
+                let stored = if digest.is_some_and(|d| committed_digests.contains(&d)) {
+                    store.put_blob_deferred_committed(fs, raw)?
+                } else {
+                    store.put_blob_deferred(fs, raw)?
+                };
                 if stored.was_new {
                     new_blobs += 1;
                     compressed_bytes_written =

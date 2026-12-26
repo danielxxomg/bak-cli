@@ -299,7 +299,7 @@ impl FlatCasStore {
     /// Returns [`CasError`] if compression, directory creation, metadata inspection,
     /// or atomic writing fails.
     pub fn put_blob<F: SafeFs>(&self, fs: &F, raw: &[u8]) -> Result<PutBlobResult, CasError> {
-        self.put_blob_inner(fs, raw, false)
+        self.put_blob_inner(fs, raw, false, true)
     }
 
     /// Stores a blob atomically without per-blob `fsync`; callers must invoke
@@ -314,7 +314,18 @@ impl FlatCasStore {
         fs: &F,
         raw: &[u8],
     ) -> Result<PutBlobResult, CasError> {
-        self.put_blob_inner(fs, raw, true)
+        self.put_blob_inner(fs, raw, true, true)
+    }
+
+    /// Stores a blob whose digest is already referenced by a `sync_root`-committed manifest,
+    /// avoiding full read/decompression while still replacing entries smaller than
+    /// [`MIN_GZIP_BLOB_BYTES`] durably.
+    pub(crate) fn put_blob_deferred_committed<F: SafeFs>(
+        &self,
+        fs: &F,
+        raw: &[u8],
+    ) -> Result<PutBlobResult, CasError> {
+        self.put_blob_inner(fs, raw, true, false)
     }
 
     fn put_blob_inner<F: SafeFs>(
@@ -322,13 +333,19 @@ impl FlatCasStore {
         fs: &F,
         raw: &[u8],
         deferred: bool,
+        verify_existing: bool,
     ) -> Result<PutBlobResult, CasError> {
         let digest = sha256_digest(raw);
         let rel = blob_rel_path(&digest)?;
 
         let repairing_existing = match fs.metadata(&self.root, &rel) {
             Ok(meta) => {
-                if self.existing_blob_matches(fs, &rel, meta.size, raw, &digest)? {
+                let valid = if verify_existing {
+                    self.existing_blob_matches(fs, &rel, meta.size, raw, &digest)?
+                } else {
+                    meta.size >= MIN_GZIP_BLOB_BYTES
+                };
+                if valid {
                     return Ok(PutBlobResult {
                         digest,
                         compressed_bytes: meta.size,
