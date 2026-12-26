@@ -4249,8 +4249,7 @@ mod tests {
                 .iter()
                 .any(|w| w.contains("scheduler heartbeat is overdue"))
         );
-        let doctor_before =
-            build_scheduler_doctor_check(&scheduler_outcome_to_wire(before), false);
+        let doctor_before = build_scheduler_doctor_check(&scheduler_outcome_to_wire(before), false);
         assert_eq!(doctor_before.status, WireCheckStatus::Warn);
         assert!(doctor_before.message.contains("heartbeat is overdue"));
 
@@ -4291,8 +4290,7 @@ mod tests {
                 .iter()
                 .any(|w| w.contains("scheduler heartbeat is overdue"))
         );
-        let doctor_after =
-            build_scheduler_doctor_check(&scheduler_outcome_to_wire(after), false);
+        let doctor_after = build_scheduler_doctor_check(&scheduler_outcome_to_wire(after), false);
         assert_eq!(doctor_after.status, WireCheckStatus::Pass);
         assert!(doctor_after.message.contains("healthy"));
     }

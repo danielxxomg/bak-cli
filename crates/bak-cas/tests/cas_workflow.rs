@@ -636,7 +636,12 @@ fn create_snapshot_should_not_reread_committed_unchanged_blobs_on_single_file_ch
     let mut entries: Vec<SnapshotInputEntry> = (0..100)
         .map(|idx| {
             let body = format!(r#"{{"index":{idx},"payload":"unchanged-config-content"}}"#);
-            reg_entry(&format!("agents/f{idx:03}.json"), body.as_bytes(), 0o600, 100)
+            reg_entry(
+                &format!("agents/f{idx:03}.json"),
+                body.as_bytes(),
+                0o600,
+                100,
+            )
         })
         .collect();
     entries.push(reg_entry("agents/changing.json", br#"{"v":1}"#, 0o600, 100));
@@ -699,7 +704,12 @@ fn create_snapshot_should_repair_uncommitted_torn_blob_without_manifest_entry() 
             now_unix: 1_766_640_200,
             if_changed: true,
             config: &cfg,
-            entries: vec![reg_entry("agents/base.json", br#"{"base":true}"#, 0o600, 10)],
+            entries: vec![reg_entry(
+                "agents/base.json",
+                br#"{"base":true}"#,
+                0o600,
+                10,
+            )],
         },
     )
     .unwrap();
@@ -739,7 +749,10 @@ fn create_snapshot_should_repair_uncommitted_torn_blob_without_manifest_entry() 
     .unwrap();
     assert!(snap2.created);
     assert_eq!(snap2.new_blobs, 1);
-    assert_eq!(store.get_blob_verified(&fs, &digest).unwrap(), raw.as_slice());
+    assert_eq!(
+        store.get_blob_verified(&fs, &digest).unwrap(),
+        raw.as_slice()
+    );
 }
 
 #[test]
@@ -784,7 +797,10 @@ fn create_snapshot_should_repair_committed_blob_if_below_min_gzip_size() {
     .unwrap();
     assert!(snap2.created);
     assert_eq!(snap2.new_blobs, 1);
-    assert_eq!(store.get_blob_verified(&fs, &digest).unwrap(), raw.as_slice());
+    assert_eq!(
+        store.get_blob_verified(&fs, &digest).unwrap(),
+        raw.as_slice()
+    );
 }
 
 #[test]
