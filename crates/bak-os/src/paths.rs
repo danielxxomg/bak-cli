@@ -233,6 +233,18 @@ impl EnvPaths {
     }
 }
 
+/// Environment variable names that override default agent harness root directories.
+pub const HARNESS_OVERRIDE_ENV_VARS: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "GEMINI_CLI_HOME",
+    "ANTIGRAVITY_GEMINI_DIR",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_CONFIG",
+    "PI_CODING_AGENT_DIR",
+];
+
 fn resolve_override<F>(harness_id: &str, rel_path: &str, env_lookup: &F) -> Option<PathBuf>
 where
     F: Fn(&str) -> Option<String>,

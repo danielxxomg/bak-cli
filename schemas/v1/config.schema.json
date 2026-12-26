@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/config.schema.json",
+  "title": "bak config --json response",
+  "description": "Wire contract for `bak config <show|get|set> --json` (omitted from MCP by policy guard).",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "config"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "utcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "action",
+        "include_credentials",
+        "include_credentials_enabled_at",
+        "debounce_seconds",
+        "volatile_debounce_seconds",
+        "symlink_policy",
+        "key",
+        "value"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "show",
+            "get",
+            "set"
+          ]
+        },
+        "include_credentials": {
+          "type": "boolean"
+        },
+        "include_credentials_enabled_at": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/utcTimestamp"
+            }
+          ]
+        },
+        "debounce_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "volatile_debounce_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "symlink_policy": {
+          "type": "string",
+          "enum": [
+            "platform-default",
+            "preserve-relative",
+            "copy-content",
+            "skip"
+          ]
+        },
+        "key": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "include_credentials",
+                "debounce_seconds",
+                "volatile_debounce_seconds",
+                "symlink_policy"
+              ]
+            }
+          ]
+        },
+        "value": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

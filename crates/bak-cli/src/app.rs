@@ -11,11 +11,13 @@ use crate::wire::{CliError, ErrorCode, WireSchedulerBackend};
 
 const SCHEDULER_META_REL: &str = "state/scheduler.json";
 
-/// Runtime application context holding resolved OS paths and filesystem port.
+/// Runtime application context holding resolved OS paths, captured env overrides, and filesystem port.
 #[derive(Debug, Clone)]
 pub(crate) struct AppContext {
     /// Cross-OS resolved directories and legacy v1 hint.
     pub(crate) paths: EnvPaths,
+    /// Captured harness root environment overrides (`bak_os::HARNESS_OVERRIDE_ENV_VARS`).
+    pub(crate) env_overrides: Vec<(String, String)>,
     /// Stateless hardened OS filesystem adapter.
     pub(crate) fs: OsFs,
 }
@@ -40,8 +42,13 @@ impl AppContext {
         if let Some(store_override) = non_empty_env("BAK_STORE_DIR") {
             paths.store_dir = PathBuf::from(store_override);
         }
+        let env_overrides = bak_os::HARNESS_OVERRIDE_ENV_VARS
+            .iter()
+            .filter_map(|&key| non_empty_env(key).map(|val| (key.to_owned(), val)))
+            .collect();
         Ok(Self {
             paths,
+            env_overrides,
             fs: OsFs::new(),
         })
     }
@@ -108,6 +115,55 @@ impl AppContext {
         }
         let root = OsFs::verify_root(&self.paths.store_dir)?;
         Ok(Some(FlatCasStore::new(root)))
+    }
+
+    /// Ensures `dir` exists, verifies it safely without dereferencing symlinks, and returns its [`bak_core::VerifiedRoot`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError`] if creating or verifying the directory fails.
+    pub(crate) fn ensure_verified_dir(
+        dir: &Path,
+        context: &str,
+    ) -> Result<bak_core::VerifiedRoot, CliError> {
+        std::fs::create_dir_all(dir).map_err(|err| {
+            CliError::new(
+                ErrorCode::IoError,
+                format!("{context}: create directory failed ({:?})", err.kind()),
+                false,
+                None,
+            )
+        })?;
+        OsFs::verify_root(dir).map_err(CliError::from)
+    }
+
+    /// Verifies an existing directory without dereferencing symlinks.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError`] if the path is not a safe directory.
+    pub(crate) fn verify_existing_dir(dir: &Path) -> Result<bak_core::VerifiedRoot, CliError> {
+        OsFs::verify_root(dir).map_err(CliError::from)
+    }
+
+    /// Ensures `base_dir` and the parent directory of `rel_path` exist with private permissions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError`] if creating or securing directories fails.
+    pub(crate) fn ensure_private_parent_for<F: SafeFs>(
+        base_dir: &Path,
+        rel_path: &CanonicalRelPath,
+        fs: &F,
+        context: &str,
+    ) -> Result<bak_core::VerifiedRoot, CliError> {
+        let root = Self::ensure_verified_dir(base_dir, context)?;
+        if let Some(parent) = rel_path.parent() {
+            let parent_rel = CanonicalRelPath::parse(parent)
+                .map_err(|err| CliError::validation(format!("{context}: {err}")))?;
+            fs.ensure_private_dir(&root, Some(&parent_rel))?;
+        }
+        Ok(root)
     }
 
     /// Ensures the CAS store directory exists with private permissions (`0700` / user DACL)
@@ -210,22 +266,20 @@ impl AppContext {
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
     }
 
-    /// Formats `include_credentials_enabled_at` strictly conforming to `schemas/v1` (`null` iff disabled).
+    /// Formats `include_credentials_enabled_at` using an explicit clock timestamp (`null` iff disabled).
     #[must_use]
-    pub(crate) fn format_enabled_at(config: &AppConfig) -> Option<String> {
+    pub(crate) fn format_enabled_at_unix(config: &AppConfig, now_unix: i64) -> Option<String> {
         if !config.include_credentials {
             return None;
         }
-        let ts = config
-            .include_credentials_enabled_at
-            .unwrap_or_else(Self::now_unix);
+        let ts = config.include_credentials_enabled_at.unwrap_or(now_unix);
         format_rfc3339_utc(ts).ok()
     }
 
-    /// Builds an amber warning string when `include_credentials` is active.
+    /// Builds an amber warning string when `include_credentials` is active using an explicit clock.
     #[must_use]
-    pub(crate) fn credential_warning(config: &AppConfig) -> Option<String> {
-        let enabled_at = Self::format_enabled_at(config)?;
+    pub(crate) fn credential_warning_at(config: &AppConfig, now_unix: i64) -> Option<String> {
+        let enabled_at = Self::format_enabled_at_unix(config, now_unix)?;
         Some(format!("credentials: INCLUDED (since {enabled_at})"))
     }
 }

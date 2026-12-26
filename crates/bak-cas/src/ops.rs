@@ -59,6 +59,42 @@ pub struct SnapshotInputEntry {
     pub bytes: Option<Vec<u8>>,
 }
 
+impl SnapshotInputEntry {
+    /// Constructs a regular-file snapshot input entry.
+    #[must_use]
+    pub const fn regular(
+        path: CanonicalRelPath,
+        bytes: Vec<u8>,
+        mode: u32,
+        mtime_unix: i64,
+    ) -> Self {
+        Self {
+            path,
+            kind: EntryKind::Regular,
+            mode,
+            mtime_unix,
+            bytes: Some(bytes),
+        }
+    }
+
+    /// Constructs a symlink snapshot input entry without dereferencing its target.
+    #[must_use]
+    pub const fn symlink(
+        path: CanonicalRelPath,
+        target: String,
+        mode: u32,
+        mtime_unix: i64,
+    ) -> Self {
+        Self {
+            path,
+            kind: EntryKind::Symlink { target },
+            mode,
+            mtime_unix,
+            bytes: None,
+        }
+    }
+}
+
 /// Parameters controlling a [`create_snapshot`] call.
 #[derive(Debug, Clone)]
 pub struct SnapshotRequest<'a> {
@@ -808,13 +844,12 @@ fn capture_safety_snapshot<F: SafeFs>(
                 mtime_unix,
                 digest,
             } => {
-                safety_inputs.push(SnapshotInputEntry {
-                    path: path.clone(),
-                    kind: EntryKind::Regular,
+                safety_inputs.push(SnapshotInputEntry::regular(
+                    path.clone(),
+                    bytes.to_vec(),
                     mode,
                     mtime_unix,
-                    bytes: Some(bytes.to_vec()),
-                });
+                ));
                 rollback_entries.push((path, RollbackKind::RestoreRegular { digest, mode }));
             }
             LiveEntryState::Symlink {
@@ -822,15 +857,12 @@ fn capture_safety_snapshot<F: SafeFs>(
                 mode,
                 mtime_unix,
             } => {
-                safety_inputs.push(SnapshotInputEntry {
-                    path: path.clone(),
-                    kind: EntryKind::Symlink {
-                        target: target.clone(),
-                    },
+                safety_inputs.push(SnapshotInputEntry::symlink(
+                    path.clone(),
+                    target.clone(),
                     mode,
                     mtime_unix,
-                    bytes: None,
-                });
+                ));
                 rollback_entries.push((path, RollbackKind::RestoreSymlink { target }));
             }
         }
@@ -935,7 +967,8 @@ pub fn undo_latest_restore<F: SafeFs>(
     now_unix: i64,
     include_credentials: bool,
 ) -> Result<RestoreApplied, CasError> {
-    let target_id = find_latest_pre_restore(store, fs)?.ok_or(CasError::NoPreRestoreSnapshot)?;
+    let target_id =
+        find_latest_pre_restore_snapshot(store, fs)?.ok_or(CasError::NoPreRestoreSnapshot)?;
     let (plan, preview) = preview_restore(
         store,
         fs,
@@ -1094,7 +1127,12 @@ fn rollback_touched<F: SafeFs>(
     Ok(())
 }
 
-fn find_latest_pre_restore<F: SafeFs>(
+/// Finds the newest [`SnapshotReason::PreRestore`] manifest ID by paging history.
+///
+/// # Errors
+///
+/// Returns [`CasError`] if reading or parsing manifests fails.
+pub fn find_latest_pre_restore_snapshot<F: SafeFs>(
     store: &FlatCasStore,
     fs: &F,
 ) -> Result<Option<SnapshotId>, CasError> {

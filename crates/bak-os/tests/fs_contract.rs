@@ -415,3 +415,26 @@ fn test_env_and_fake_scheduler_remain_isolated() {
         Err(bak_core::error::SchedulerError::Unsupported)
     );
 }
+
+#[test]
+fn os_fs_read_file_bounded_and_publish_no_clobber_enforce_limits_and_exclusivity() {
+    let temp = TempDir::new().unwrap();
+    let root = OsFs::verify_root(temp.path()).unwrap();
+    let fs = OsFs::new();
+
+    let ok_path = rel("small.txt");
+    fs.write_atomic(&root, &ok_path, b"hello", 0o600).unwrap();
+    assert_eq!(fs.read_file_bounded(&root, &ok_path, 5).unwrap(), b"hello");
+    assert!(fs.read_file_bounded(&root, &ok_path, 4).is_err());
+
+    let src = rel("stage.age");
+    let dst = rel("final.age");
+    let other = rel("other.age");
+    fs.write_atomic(&root, &src, b"ciphertext-1", 0o600)
+        .unwrap();
+    fs.write_atomic(&root, &other, b"ciphertext-2", 0o600)
+        .unwrap();
+    assert!(fs.publish_no_clobber(&root, &src, &dst).unwrap());
+    assert!(!fs.publish_no_clobber(&root, &other, &dst).unwrap());
+    assert_eq!(fs.read_file(&root, &dst).unwrap(), b"ciphertext-1");
+}

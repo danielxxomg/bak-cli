@@ -42,6 +42,8 @@ pub(crate) enum Command {
     Import(ImportArgs),
     /// Run read-only health, permission, legacy-v1, exclusion, and symlink checks.
     Doctor(DoctorArgs),
+    /// Non-destructive onboarding wizard (detect agents, print snippets, optionally install scheduler).
+    Init(InitArgs),
     /// Start the optional stdio Model Context Protocol (MCP) server.
     #[cfg(feature = "mcp")]
     Mcp(McpArgs),
@@ -188,8 +190,11 @@ pub(crate) struct UndoArgs {
 #[derive(Debug, Args)]
 pub(crate) struct ExportArgs {
     /// Output bundle file path (or directory path when `--plain-dir` is set).
-    #[arg(long)]
-    pub(crate) out: PathBuf,
+    #[arg(long, required_unless_present = "to", conflicts_with = "to")]
+    pub(crate) out: Option<PathBuf>,
+    /// Destination directory for an immutable timestamped `age`-encrypted bundle and `.sha256` sidecar.
+    #[arg(long, conflicts_with_all = ["out", "plain_dir"])]
+    pub(crate) to: Option<PathBuf>,
     /// Hybrid post-quantum `age` public recipient (`age1pq1...`).
     #[arg(long)]
     pub(crate) recipient: Option<String>,
@@ -231,6 +236,9 @@ pub(crate) struct ImportArgs {
     /// Explicitly allow importing credential-flagged entries from the bundle.
     #[arg(long)]
     pub(crate) include_credentials: bool,
+    /// Restrict import to one or more agent harness slugs (repeatable).
+    #[arg(long = "agent")]
+    pub(crate) agents: Vec<String>,
     /// Decrypt, verify, and emit a preview token without modifying live files.
     #[arg(long)]
     pub(crate) dry_run: bool,
@@ -246,6 +254,26 @@ pub(crate) struct ImportArgs {
 #[derive(Debug, Args)]
 pub(crate) struct DoctorArgs {
     /// Emit `wire/v1` JSON envelope on stdout.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+/// Arguments for `bak init`.
+#[derive(Debug, Args)]
+pub(crate) struct InitArgs {
+    /// Preview only; never create store or install scheduler.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Explicitly consent to initializing the store and installing the native scheduler.
+    #[arg(long)]
+    pub(crate) yes: bool,
+    /// Snapshot cadence for the native scheduler.
+    #[arg(long, value_enum, default_value_t = IntervalArg::M15)]
+    pub(crate) interval: IntervalArg,
+    /// Validated scheduler profile slug (`^[a-z0-9][a-z0-9_-]{0,31}$`).
+    #[arg(long, default_value = "default")]
+    pub(crate) slug: String,
+    /// Emit `wire/v1` JSON envelope on stdout (read-only unless `--yes` is also passed).
     #[arg(long)]
     pub(crate) json: bool,
 }

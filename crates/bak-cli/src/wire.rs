@@ -668,7 +668,11 @@ pub(crate) struct RestoreData {
     pub(crate) expires_at: Option<String>,
     /// Pre-restore safety snapshot ID emitted only in applied phase.
     pub(crate) safety_snapshot_id: Option<String>,
-    /// Number of entries restored (`0` in preview phase).
+    /// Number of entries actually written/applied (`0` in preview phase; unchanged regular files are skipped and not counted).
+    ///
+    /// Note: a separate `unchanged_count` JSON field is intentionally deferred past `wire/v1`
+    /// because `schemas/v1/restore.schema.json` sets `additionalProperties: false` and
+    /// `bak-vscode` validates exact keys.
     pub(crate) restored_count: u64,
     /// Number of credential-flagged entries skipped.
     pub(crate) skipped_credential_count: u64,
@@ -676,6 +680,52 @@ pub(crate) struct RestoreData {
     pub(crate) files: Vec<RestoreFileWire>,
     /// Non-fatal warnings.
     pub(crate) warnings: Vec<String>,
+}
+
+/// Single file entry inside [`ImportData`] (dedicated type so `RestoreData` stays frozen for `wire/v1` exact-key clients).
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ImportFileWire {
+    /// Canonical relative path.
+    pub(crate) path: String,
+    /// Planned or applied action.
+    pub(crate) action: WireRestoreAction,
+    /// Whether entry is credential-flagged.
+    pub(crate) is_credential: bool,
+    /// Redacted placeholder target (`{{HOME}}/...`, `{{CONFIG}}/...`, `{{DATA}}/...`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mapped_target: Option<String>,
+}
+
+/// Payload for `bak import --json` (keeps `bak restore` / `bak undo` JSON keys 100% untouched).
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ImportData {
+    /// Preview or applied phase.
+    pub(crate) phase: WireRestorePhase,
+    /// Target snapshot ID from the bundle header.
+    pub(crate) target_snapshot_id: String,
+    /// Confirmation token emitted only in preview phase.
+    pub(crate) confirm_token: Option<String>,
+    /// UTC expiry timestamp emitted only in preview phase.
+    pub(crate) expires_at: Option<String>,
+    /// Pre-restore safety snapshot ID emitted only in applied phase.
+    pub(crate) safety_snapshot_id: Option<String>,
+    /// Number of entries actually written/applied (`0` in preview phase).
+    pub(crate) restored_count: u64,
+    /// Number of credential-flagged entries skipped.
+    pub(crate) skipped_credential_count: u64,
+    /// Per-file entries with optional placeholder remap targets.
+    pub(crate) files: Vec<ImportFileWire>,
+    /// Non-fatal warnings.
+    pub(crate) warnings: Vec<String>,
+    /// Source OS platform recorded in the bundle header, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source_platform: Option<String>,
+    /// Destination OS platform receiving the import.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) target_platform: Option<String>,
+    /// Agent slugs selected via `--agent`, when filtered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) filtered_agents: Option<Vec<String>>,
 }
 
 /// Single health check status in `doctor`.
@@ -767,6 +817,15 @@ pub(crate) struct ExportData {
     pub(crate) contains_credentials: bool,
     /// Number of policy-skipped credential files.
     pub(crate) skipped_credential_count: u64,
+    /// Immutable bundle basename emitted only when exporting with `--to <dir>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bundle_filename: Option<String>,
+    /// Lowercase hex SHA-256 of ciphertext emitted only when exporting with `--to <dir>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bundle_sha256: Option<String>,
+    /// Whether the `.sha256` sidecar was written (emitted only with `--to <dir>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) checksum_file_written: Option<bool>,
 }
 
 /// Payload for `bak schedule --json`.
@@ -808,6 +867,25 @@ pub(crate) struct HookSnippetWire {
     pub(crate) target_path: &'static str,
     /// Ready-to-use JSON snippet for the agent's hook config.
     pub(crate) snippet: String,
+}
+
+/// Payload for `bak init --json`.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct InitData {
+    /// True when no store/scheduler mutations occurred.
+    pub(crate) dry_run: bool,
+    /// Detected agent harness identifiers.
+    pub(crate) detected_agents: Vec<String>,
+    /// Whether the CAS store directory exists.
+    pub(crate) store_ready: bool,
+    /// Scheduler outcome (`installed`, `already-installed`, or `skipped`).
+    pub(crate) scheduler_action: &'static str,
+    /// Read-only hook configuration snippets for detected agents.
+    pub(crate) hook_snippets: Vec<HookSnippetWire>,
+    /// Read-only MCP client snippet.
+    pub(crate) mcp_snippet: String,
+    /// Non-fatal warnings surfaced during onboarding.
+    pub(crate) warnings: Vec<String>,
 }
 
 /// Payload for `bak config --json`.

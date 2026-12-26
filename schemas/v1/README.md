@@ -18,11 +18,12 @@ All command schemas compose [`envelope.schema.json`](envelope.schema.json) at th
 | `bak restore --confirm-token <tok> --json` | [`restore.schema.json`](restore.schema.json) | `restore.schema.json#/$defs/data` | `0`, `1`, `2`, `3`, `4`, `5` | `bak_restore` (`destructiveHint: true`) | Disabled in MCP unless `--allow-restore`; creates mandatory `pre-restore` snapshot |
 | `bak undo --json` | [`restore.schema.json`](restore.schema.json) | `restore.schema.json#/$defs/data` | `0`, `1`, `2`, `3`, `4`, `5` | — | Uses same two-phase `preview`/`applied` contract (`command: "undo"`) |
 | `bak doctor --json` | [`doctor.schema.json`](doctor.schema.json) | `doctor.schema.json#/$defs/data` | `0`, `1`, `5` | — | Read-only checks, `v1_detected_read_only`, `omarchy_exclusions`, `broken_symlinks` |
-| `bak export` | [`envelope.schema.json`](envelope.schema.json) | *(deferred)* | `0`, `1`, `2`, `4`, `5` | **Omitted (IDPI guard)** | Double-locked credentials + mandatory `age` encryption |
-| `bak import` | [`envelope.schema.json`](envelope.schema.json) | *(deferred)* | `0`, `1`, `2`, `3`, `4`, `5` | **Omitted (IDPI guard)** | Rejects credential entries unless `--include-credentials` passed |
-| `bak schedule` | [`envelope.schema.json`](envelope.schema.json) | *(deferred)* | `0`, `1`, `2`, `5` | **Omitted (persistence guard)** | Native OS schedulers (`systemd-user`, `launchd`, `task-scheduler`) |
-| `bak hook` | *(harness JSON)* | — | `0`, `2` | **Omitted** | Sync `<20 ms`; exit `2` only with `--fail-closed` |
-| `bak config` | [`envelope.schema.json`](envelope.schema.json) | *(deferred)* | `0`, `1`, `2`, `4`, `5` | **Omitted (policy guard)** | Prevents agents from enabling `include_credentials` |
+| `bak init --json` | [`init.schema.json`](init.schema.json) | `init.schema.json#/$defs/data` | `0`, `1`, `2`, `5` | **Omitted** | Non-destructive onboarding wizard (`--dry-run` / `--yes`) |
+| `bak export --json` | [`export.schema.json`](export.schema.json) | `export.schema.json#/$defs/data` | `0`, `1`, `2`, `4`, `5` | **Omitted (IDPI guard)** | Double-locked credentials + mandatory `age` encryption |
+| `bak import --json` | [`import.schema.json`](import.schema.json) | `import.schema.json#/$defs/data` | `0`, `1`, `2`, `3`, `4`, `5` | **Omitted (IDPI guard)** | Rejects credential entries unless `--include-credentials` passed |
+| `bak schedule --json` | [`schedule.schema.json`](schedule.schema.json) | `schedule.schema.json#/$defs/data` | `0`, `1`, `2`, `5` | **Omitted (persistence guard)** | Native OS schedulers (`systemd-user`, `launchd`, `task-scheduler`) |
+| `bak hook` | [`hook.schema.json`](hook.schema.json) | `hook.schema.json#/$defs/data` | `0`, `2` | **Omitted** | Sync `<20 ms`; event hooks emit `{decision, reason?}` directly; exit `2` only with `--fail-closed` |
+| `bak config --json` | [`config.schema.json`](config.schema.json) | `config.schema.json#/$defs/data` | `0`, `1`, `2`, `4`, `5` | **Omitted (policy guard)** | Prevents agents from enabling `include_credentials` |
 
 ## Exit Code Summary
 

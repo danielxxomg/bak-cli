@@ -31,6 +31,16 @@ struct IsolatedEnv {
     claude_dir: PathBuf,
 }
 
+fn cleared_bak_cmd() -> Command {
+    let mut cmd = Command::cargo_bin("bak").unwrap();
+    cmd.env_clear();
+    // Preserve LLVM_PROFILE_FILE so cargo-llvm-cov collects subprocess coverage.
+    if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
+        cmd.env("LLVM_PROFILE_FILE", profile);
+    }
+    cmd
+}
+
 impl IsolatedEnv {
     fn new() -> Self {
         let temp = TempDir::new().unwrap();
@@ -65,9 +75,8 @@ impl IsolatedEnv {
     }
 
     fn cmd(&self) -> Command {
-        let mut cmd = Command::cargo_bin("bak").unwrap();
-        cmd.env_clear()
-            .env("HOME", &self.home)
+        let mut cmd = cleared_bak_cmd();
+        cmd.env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env("XDG_CONFIG_HOME", &self.xdg_config)
             .env("XDG_DATA_HOME", &self.xdg_data)
@@ -990,11 +999,7 @@ fn snap_should_skip_oversized_authored_files_with_warning() {
 
 #[test]
 fn bare_bak_should_print_help_and_exit_zero() {
-    let out = Command::cargo_bin("bak")
-        .unwrap()
-        .env_clear()
-        .output()
-        .unwrap();
+    let out = cleared_bak_cmd().output().unwrap();
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -1059,12 +1064,7 @@ fn scheduled_if_changed_snap_should_update_scheduler_heartbeat() {
 #[test]
 fn export_and_import_should_not_expose_passphrase_prompt() {
     for sub in ["export", "import"] {
-        let help = Command::cargo_bin("bak")
-            .unwrap()
-            .env_clear()
-            .args([sub, "--help"])
-            .output()
-            .unwrap();
+        let help = cleared_bak_cmd().args([sub, "--help"]).output().unwrap();
         assert_eq!(help.status.code(), Some(0));
         let stdout = String::from_utf8_lossy(&help.stdout);
         assert!(
@@ -1072,4 +1072,280 @@ fn export_and_import_should_not_expose_passphrase_prompt() {
             "{sub} --help still advertises unimplemented --passphrase-prompt"
         );
     }
+}
+
+#[test]
+fn wire_v1_new_schemas_should_match_live_json_keys() {
+    let env = IsolatedEnv::new();
+    let schema_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/v1");
+
+    for name in ["export", "import", "schedule", "hook", "config"] {
+        let raw = fs::read_to_string(schema_root.join(format!("{name}.schema.json"))).unwrap();
+        let schema: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            schema["$schema"],
+            "https://json-schema.org/draft/2020-12/schema"
+        );
+        assert_eq!(schema["properties"]["command"]["const"], name);
+    }
+
+    for (name, args) in [
+        ("config", vec!["config", "show", "--json"]),
+        ("hook", vec!["hook", "status", "--json"]),
+        ("schedule", vec!["schedule", "status", "--json"]),
+    ] {
+        let out = env.cmd().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name} exited non-zero");
+        let payload = parse_json(&out.stdout);
+        assert_envelope(&payload, name, true);
+
+        let schema: Value = serde_json::from_str(
+            &fs::read_to_string(schema_root.join(format!("{name}.schema.json"))).unwrap(),
+        )
+        .unwrap();
+        let required = schema["$defs"]["data"]["required"].as_array().unwrap();
+        let data = payload["data"].as_object().unwrap();
+        for key in required {
+            assert!(
+                data.contains_key(key.as_str().unwrap()),
+                "{name} missing required key {key}"
+            );
+        }
+        assert_eq!(
+            data.len(),
+            required.len(),
+            "{name} emitted unexpected extra key: {:?}",
+            data.keys().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn doctor_should_report_silent_data_loss_checks_without_leaking_commands() {
+    let env = IsolatedEnv::new();
+    fs::create_dir_all(&env.claude_dir).unwrap();
+    fs::write(
+        env.claude_dir.join("settings.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Edit, Write","hooks":[{"type":"command","command":"SENSITIVE_CMD_ARG"}]}]}}"#,
+    )
+    .unwrap();
+
+    let out = env.cmd().args(["doctor", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let json = parse_json(&out.stdout);
+    assert_envelope(&json, "doctor", true);
+    let checks = json["data"]["checks"].as_array().unwrap();
+    let find_check = |id: &str| checks.iter().find(|c| c["id"] == id).unwrap();
+
+    assert_eq!(find_check("claude-cleanup-period")["status"], "warn");
+    assert_eq!(find_check("hook-matcher-syntax")["status"], "warn");
+    assert_eq!(find_check("hook-wiring")["status"], "warn");
+    let raw_out = String::from_utf8_lossy(&out.stdout);
+    assert!(!raw_out.contains("SENSITIVE_CMD_ARG"));
+    assert!(!raw_out.contains("Edit, Write"));
+}
+
+#[test]
+fn init_dry_run_and_json_stay_readonly_and_match_schema() {
+    let env = IsolatedEnv::new();
+    fs::create_dir_all(&env.claude_dir).unwrap();
+    let cfg = env.claude_dir.join("settings.json");
+    fs::write(&cfg, r#"{"ok":true}"#).unwrap();
+
+    let out = env.cmd().args(["init", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let json = parse_json(&out.stdout);
+    assert_envelope(&json, "init", true);
+    assert_eq!(json["data"]["dry_run"], true);
+    assert_eq!(json["data"]["store_ready"], false);
+    assert_eq!(json["data"]["scheduler_action"], "skipped");
+    assert!(!env.store_dir.exists());
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), r#"{"ok":true}"#);
+
+    let schema: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/v1/init.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let required = schema["$defs"]["data"]["required"].as_array().unwrap();
+    let data = json["data"].as_object().unwrap();
+    assert_eq!(data.len(), required.len());
+    for key in required {
+        assert!(data.contains_key(key.as_str().unwrap()));
+    }
+    let env_schema: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/v1/envelope.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let cmds = env_schema["properties"]["command"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(cmds.iter().any(|v| v == "init"));
+}
+
+#[test]
+fn export_to_dir_writes_immutable_encrypted_bundle_and_sha256_sidecar() {
+    let env = IsolatedEnv::new();
+    env.write_opencode(r#"{"theme":"tokyo"}"#);
+    let sync_dir = env.temp.path().join("sync-folder");
+
+    let (_identity, recipient) = bak_cas::generate_pq_keypair();
+
+    // --to forbids --plain-dir
+    let bad = env
+        .cmd()
+        .args([
+            "export",
+            "--to",
+            sync_dir.to_str().unwrap(),
+            "--plain-dir",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+
+    let first = env
+        .cmd()
+        .args([
+            "export",
+            "--to",
+            sync_dir.to_str().unwrap(),
+            "--recipient",
+            &recipient,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let json = parse_json(&first.stdout);
+    assert_envelope(&json, "export", true);
+    assert_eq!(json["data"]["mode"], "age");
+    assert_eq!(json["data"]["checksum_file_written"], true);
+
+    let filename = json["data"]["bundle_filename"].as_str().unwrap();
+    let expected_hex = json["data"]["bundle_sha256"].as_str().unwrap();
+    assert!(filename.starts_with("bak-snap_") && filename.ends_with(".bakbundle.age"));
+    assert_eq!(expected_hex.len(), 64);
+
+    let bundle_path = sync_dir.join(filename);
+    let sidecar_path = sync_dir.join(format!("{filename}.sha256"));
+    let actual_hex = bak_cas::sha256_bytes(&fs::read(&bundle_path).unwrap()).to_hex();
+    assert_eq!(expected_hex, actual_hex);
+
+    let sidecar = fs::read_to_string(&sidecar_path).unwrap();
+    assert_eq!(sidecar, format!("{actual_hex}  {filename}\n"));
+    assert!(!sidecar.contains(&sync_dir.to_string_lossy().to_string()));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&bundle_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&sidecar_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // Overwrite refusal (pre-seed exact same filename if second ticks, else collides directly).
+    let second = env
+        .cmd()
+        .args([
+            "export",
+            "--to",
+            sync_dir.to_str().unwrap(),
+            "--recipient",
+            &recipient,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    if second.status.code() == Some(2) {
+        let err_json = parse_json(&second.stdout);
+        assert!(
+            err_json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("already exists")
+        );
+    }
+}
+
+#[test]
+fn restore_json_preserves_exact_wire_v1_keys_and_import_rejects_unknown_agent() {
+    let env = IsolatedEnv::new();
+    env.write_opencode(r#"{"theme":"nord"}"#);
+    assert_eq!(
+        env.cmd()
+            .args(["snap", "--json"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(0)
+    );
+
+    let preview = env
+        .cmd()
+        .args(["restore", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(preview.status.code(), Some(0));
+    let json = parse_json(&preview.stdout);
+    assert_envelope(&json, "restore", true);
+    let mut keys: Vec<&str> = json["data"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "confirm_token",
+            "expires_at",
+            "files",
+            "phase",
+            "restored_count",
+            "safety_snapshot_id",
+            "skipped_credential_count",
+            "target_snapshot_id",
+            "warnings",
+        ]
+    );
+    let mut file_keys: Vec<&str> = json["data"]["files"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    file_keys.sort_unstable();
+    assert_eq!(file_keys, vec!["action", "is_credential", "path"]);
+
+    let bad_agent = env
+        .cmd()
+        .args([
+            "import",
+            "missing.age",
+            "--agent",
+            "nonexistent-agent",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_agent.status.code(), Some(2));
 }

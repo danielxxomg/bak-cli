@@ -2,27 +2,58 @@
 
 Safe, cross-OS (Linux, macOS, Windows) local history, instant undo, and encrypted migration bundles for AI coding agent configurations.
 
-> **Status:** `v2.0.0` stable GA (GitHub Latest). Legacy Go v1 (`v1.4.1`, `v1.5.0-rc3`) is archived at git tag `archive/v1.5.0-rc3`.
+> **Status:** `v2.0.1` patch line on `main` (`v2.0.0` stable GA is GitHub Latest). Legacy Go v1 (`v1.4.1`, `v1.5.0-rc3`) is archived at git tag `archive/v1.5.0-rc3`.
 
 mcp-name: io.github.danielxxomg/bak
 
-## Quickstart
+## Install
 
 ```bash
-# Install from crates.io
+# Rust / crates.io (all platforms)
 cargo install bak-cli --locked
+
+# Homebrew Cask (macOS / Linux)
+brew tap danielxxomg/bak-cli https://github.com/danielxxomg/bak-cli-tap.git
+brew install --cask bak
+
+# Scoop (Windows)
+scoop bucket add bak-cli https://github.com/danielxxomg/bak-cli-tap.git
+scoop install bak-cli/bak
 
 # Or build from source
 cargo build -p bak-cli --release --locked
-./target/release/bak status
-./target/release/bak snap --if-changed
-./target/release/bak diff
-./target/release/bak restore --dry-run
-./target/release/bak undo --dry-run
-./target/release/bak doctor
 ```
 
-> **Note:** AUR `bak-cli-bin` publication is currently blocked because Arch Linux AUR account registrations remain closed (2026).
+| Channel | Status | Details |
+| --- | --- | --- |
+| `crates.io` | Live (`2.0.0`) | All 5 crates (`bak-core`, `bak-cas`, `bak-os`, `bak-mcp`, `bak-cli`) |
+| Homebrew (`danielxxomg/bak-cli-tap`) | Live (`2.0.0`) | `Casks/bak.rb` |
+| Scoop (`danielxxomg/bak-cli-tap`) | Live (`2.0.0`) | `bucket/bak.json` |
+| WinGet (`danielxxomg.bak`) | Pending | `microsoft/winget-pkgs#517600` (schema `1.28.0`) |
+| Official MCP Registry | Live (`2.0.0`) | `io.github.danielxxomg/bak` (`server.json`, stdio `bak mcp`) |
+| GitHub Releases | Live (`v2.0.0`) | 6 native targets with `checksums.txt` + Sigstore attestations |
+| AUR (`bak-cli-bin`) | Blocked | Arch Linux AUR account registrations remain closed in 2026 |
+
+Verify downloaded release archives from [GitHub Releases](https://github.com/danielxxomg/bak-cli/releases):
+
+```bash
+# Verify only the archive you downloaded (replace <VERSION> and <TARGET>.<ext>)
+grep "bak-<VERSION>-<TARGET>.<ext>$" checksums.txt | sha256sum -c -
+gh attestation verify bak-<VERSION>-<TARGET>.<ext> --owner danielxxomg
+```
+
+## Quickstart
+
+If you built from source with `cargo build -p bak-cli --release --locked`, invoke `./target/release/bak` (or install onto `PATH` via `cargo install --path crates/bak-cli --locked`).
+
+```bash
+bak status
+bak snap --if-changed
+bak diff
+bak restore --dry-run
+bak undo --dry-run
+bak doctor
+```
 
 All commands support `--json` (`schema_version: 1`; see [schemas/v1/README.md](schemas/v1/README.md)). See [docs/RELEASE.md](docs/RELEASE.md) for the Wave 1 release and packaging checklist.
 

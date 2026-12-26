@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/import.schema.json",
+  "title": "bak import --json response",
+  "description": "Wire contract for `bak import --json` (omitted from MCP by IDPI policy). Preserves all required `restore.schema.json#/$defs/data` fields and adds optional cross-OS remap/filter metadata without modifying `bak restore` or `bak undo` responses.",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "import"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "importFile": {
+      "type": "object",
+      "required": [
+        "path",
+        "action",
+        "is_credential"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "restore",
+            "delete",
+            "create",
+            "skip_credential",
+            "unchanged"
+          ]
+        },
+        "is_credential": {
+          "type": "boolean"
+        },
+        "mapped_target": {
+          "description": "Redacted placeholder target (`{{HOME}}/...`, `{{CONFIG}}/...`, `{{DATA}}/...`).",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "phase",
+        "target_snapshot_id",
+        "confirm_token",
+        "expires_at",
+        "safety_snapshot_id",
+        "restored_count",
+        "skipped_credential_count",
+        "files",
+        "warnings"
+      ],
+      "properties": {
+        "phase": {
+          "type": "string",
+          "enum": [
+            "preview",
+            "applied"
+          ]
+        },
+        "target_snapshot_id": {
+          "$ref": "restore.schema.json#/$defs/snapshotId"
+        },
+        "confirm_token": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "restore.schema.json#/$defs/confirmToken"
+            }
+          ]
+        },
+        "expires_at": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "restore.schema.json#/$defs/utcTimestamp"
+            }
+          ]
+        },
+        "safety_snapshot_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "restore.schema.json#/$defs/snapshotId"
+            }
+          ]
+        },
+        "restored_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped_credential_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/importFile"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "source_platform": {
+          "type": "string",
+          "enum": [
+            "linux",
+            "macos",
+            "windows"
+          ]
+        },
+        "target_platform": {
+          "type": "string",
+          "enum": [
+            "linux",
+            "macos",
+            "windows"
+          ]
+        },
+        "filtered_agents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

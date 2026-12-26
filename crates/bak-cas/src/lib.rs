@@ -14,7 +14,8 @@ pub use bak_core::VERSION;
 pub use bundle::{
     BUNDLE_FORMAT_VERSION, BUNDLE_MAGIC, DEFAULT_MAX_BUNDLE_BYTES, EncryptedBundleMeta,
     ImportedBundle, MAX_BUNDLE_HEADER_BYTES, StagedImportEntry, export_encrypted_bundle,
-    export_plain_dir, import_encrypted_bundle, import_encrypted_bundle_bytes,
+    export_encrypted_bundle_with_platform, export_plain_dir, import_encrypted_bundle,
+    import_encrypted_bundle_bytes,
 };
 pub use cipher::{AgeCipher, generate_pq_keypair};
 pub use config_io::{load_config, save_config};
@@ -27,7 +28,8 @@ pub use ops::{
     DebounceStatus, RESTORE_TOKEN_TTL_SECONDS, RestoreApplied, RestoreFileAction, RestorePreview,
     RestorePreviewFile, SnapshotInputEntry, SnapshotOutcome, SnapshotRequest, apply_restore,
     check_debounce, compute_live_fingerprint, compute_snapshot_id, create_snapshot,
-    format_rfc3339_utc, format_utc_timestamp, preview_restore, sha256_bytes, undo_latest_restore,
+    find_latest_pre_restore_snapshot, format_rfc3339_utc, format_utc_timestamp, preview_restore,
+    sha256_bytes, undo_latest_restore,
 };
 pub use scanner::{LightweightScanner, ScanFinding};
 pub use store::{

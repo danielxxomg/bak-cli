@@ -13,7 +13,7 @@
 //! executable-path control-character checks prevent command/unit injection.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use bak_core::agents::OsPlatform;
@@ -337,48 +337,31 @@ impl SystemdUserScheduler {
         let service = Self::render_service(slug, exe_path)?;
         let timer = Self::render_timer(slug, interval)?;
         let stem = unit_stem(slug);
-        write_file_atomic_in_dir(
+        let timer_unit = format!("{stem}.timer");
+        write_scheduler_file(
             &self.unit_dir,
             &format!("{stem}.service"),
             service.as_bytes(),
             UNIT_FILE_MODE,
-        )
-        .map_err(|err| map_fs_to_scheduler("write systemd service unit", &err))?;
-        write_file_atomic_in_dir(
+            "write systemd service unit",
+        )?;
+        write_scheduler_file(
             &self.unit_dir,
-            &format!("{stem}.timer"),
+            &timer_unit,
             timer.as_bytes(),
             UNIT_FILE_MODE,
+            "write systemd timer unit",
+        )?;
+        run_checked(
+            &mut run,
+            &command_spec("systemctl", ["--user", "daemon-reload"]),
+            "systemctl daemon-reload failed",
+        )?;
+        run_checked(
+            &mut run,
+            &command_spec("systemctl", ["--user", "enable", "--now", &timer_unit]),
+            "systemctl enable timer failed",
         )
-        .map_err(|err| map_fs_to_scheduler("write systemd timer unit", &err))?;
-
-        let reload = CommandSpec {
-            program: "systemctl".to_owned(),
-            args: vec!["--user".to_owned(), "daemon-reload".to_owned()],
-        };
-        let reload_out = run(&reload)?;
-        if !reload_out.success {
-            return Err(SchedulerError::Backend {
-                context: "systemctl daemon-reload failed".to_owned(),
-            });
-        }
-
-        let enable = CommandSpec {
-            program: "systemctl".to_owned(),
-            args: vec![
-                "--user".to_owned(),
-                "enable".to_owned(),
-                "--now".to_owned(),
-                format!("{stem}.timer"),
-            ],
-        };
-        let enable_out = run(&enable)?;
-        if !enable_out.success {
-            return Err(SchedulerError::Backend {
-                context: "systemctl enable timer failed".to_owned(),
-            });
-        }
-        Ok(())
     }
 
     pub(crate) fn remove_with<F>(
@@ -559,35 +542,21 @@ impl LaunchdScheduler {
     {
         let plist = Self::render_plist(slug, interval, exe_path)?;
         let file_name = format!("{}.plist", launchd_label(slug));
-        write_file_atomic_in_dir(
+        write_scheduler_file(
             &self.agents_dir,
             &file_name,
             plist.as_bytes(),
             UNIT_FILE_MODE,
-        )
-        .map_err(|err| map_fs_to_scheduler("write launchd plist", &err))?;
-
+            "write launchd plist",
+        )?;
         let plist_path = self.agents_dir.join(&file_name);
-        let plist_str = plist_path.to_str().ok_or_else(|| SchedulerError::Backend {
-            context: "launchd plist path is not valid utf-8".to_owned(),
-        })?;
-        let unload = CommandSpec {
-            program: "launchctl".to_owned(),
-            args: vec!["unload".to_owned(), plist_str.to_owned()],
-        };
-        let _ = run(&unload);
-
-        let load = CommandSpec {
-            program: "launchctl".to_owned(),
-            args: vec!["load".to_owned(), "-w".to_owned(), plist_str.to_owned()],
-        };
-        let out = run(&load)?;
-        if !out.success {
-            return Err(SchedulerError::Backend {
-                context: "launchctl load failed".to_owned(),
-            });
-        }
-        Ok(())
+        let plist_str = path_to_utf8(&plist_path, "launchd plist path is not valid utf-8")?;
+        let _ = run(&command_spec("launchctl", ["unload", plist_str]));
+        run_checked(
+            &mut run,
+            &command_spec("launchctl", ["load", "-w", plist_str]),
+            "launchctl load failed",
+        )
     }
 
     pub(crate) fn remove_with<F>(
@@ -806,36 +775,24 @@ impl TaskScheduler {
     {
         let xml = Self::render_xml(slug, interval, exe_path)?;
         let file_name = format!("{}.xml", unit_stem(slug));
-        write_file_atomic_in_dir(
+        write_scheduler_file(
             &self.state_dir,
             &file_name,
             xml.as_bytes(),
             PRIVATE_FILE_MODE,
-        )
-        .map_err(|err| map_fs_to_scheduler("write task scheduler xml", &err))?;
-
+            "write task scheduler xml",
+        )?;
         let xml_path = self.state_dir.join(&file_name);
-        let xml_str = xml_path.to_str().ok_or_else(|| SchedulerError::Backend {
-            context: "task scheduler xml path is not valid utf-8".to_owned(),
-        })?;
-        let create = CommandSpec {
-            program: "schtasks.exe".to_owned(),
-            args: vec![
-                "/Create".to_owned(),
-                "/TN".to_owned(),
-                task_name(slug),
-                "/XML".to_owned(),
-                xml_str.to_owned(),
-                "/F".to_owned(),
-            ],
-        };
-        let out = run(&create)?;
-        if !out.success {
-            return Err(SchedulerError::Backend {
-                context: "schtasks create failed".to_owned(),
-            });
-        }
-        Ok(())
+        let xml_str = path_to_utf8(&xml_path, "task scheduler xml path is not valid utf-8")?;
+        let name = task_name(slug);
+        run_checked(
+            &mut run,
+            &command_spec(
+                "schtasks.exe",
+                ["/Create", "/TN", &name, "/XML", xml_str, "/F"],
+            ),
+            "schtasks create failed",
+        )
     }
 
     pub(crate) fn remove_with<F>(
@@ -899,6 +856,43 @@ impl Scheduler for TaskScheduler {
     fn status(&self, slug: &ProfileSlug) -> Result<ScheduleStatus, SchedulerError> {
         Ok(Self::status_with(slug, run_process))
     }
+}
+
+fn command_spec<const N: usize>(program: &str, args: [&str; N]) -> CommandSpec {
+    CommandSpec {
+        program: program.to_owned(),
+        args: args.into_iter().map(str::to_owned).collect(),
+    }
+}
+
+fn run_checked<F>(run: &mut F, spec: &CommandSpec, context: &str) -> Result<(), SchedulerError>
+where
+    F: FnMut(&CommandSpec) -> Result<CommandOutput, SchedulerError>,
+{
+    let out = run(spec)?;
+    if !out.success {
+        return Err(SchedulerError::Backend {
+            context: context.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn write_scheduler_file(
+    dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+    mode: u32,
+    context: &str,
+) -> Result<(), SchedulerError> {
+    write_file_atomic_in_dir(dir, file_name, bytes, mode)
+        .map_err(|err| map_fs_to_scheduler(context, &err))
+}
+
+fn path_to_utf8<'a>(path: &'a Path, context: &str) -> Result<&'a str, SchedulerError> {
+    path.to_str().ok_or_else(|| SchedulerError::Backend {
+        context: context.to_owned(),
+    })
 }
 
 /// Platform-selected [`Scheduler`] implementation derived from [`EnvPaths`].

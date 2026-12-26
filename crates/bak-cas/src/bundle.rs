@@ -56,6 +56,8 @@ pub struct EncryptedBundleMeta {
     pub total_plaintext_bytes: u64,
     /// Final encrypted ciphertext bytes written atomically with mode `0600`.
     pub ciphertext_bytes: u64,
+    /// SHA-256 digest of the final encrypted ciphertext bytes.
+    pub ciphertext_sha256: [u8; 32],
     /// Whether any Tier-1 credential or detected-secret entry is included.
     pub contains_credentials: bool,
     /// Whether any entry holds rotating OAuth/session auth state.
@@ -98,6 +100,8 @@ pub struct ImportedBundle {
     pub contains_credentials: bool,
     /// Whether the bundle declared or contained rotating auth entries.
     pub contains_rotating_auth: bool,
+    /// Optional source OS platform recorded by `bak export` (`linux`, `macos`, or `windows`).
+    pub source_platform: Option<String>,
     /// Metadata of entries omitted when the bundle was exported.
     pub skipped_credentials: Vec<SkippedExportEntry>,
     /// Verified entries with SHA-256-checked zeroized payloads.
@@ -129,6 +133,40 @@ pub fn export_encrypted_bundle<S, F: SafeFs, C: BundleCipher + 'static>(
     created_at_unix: i64,
     max_bundle_bytes: u64,
 ) -> Result<EncryptedBundleMeta, CasError> {
+    export_encrypted_bundle_with_platform(
+        store,
+        fs,
+        out_root,
+        out_rel,
+        plan,
+        cipher,
+        created_at_unix,
+        max_bundle_bytes,
+        None,
+    )
+}
+
+/// Seals and atomically writes an `age`-encrypted bundle, optionally recording `source_platform`
+/// in the backward-compatible `format_version: 1` header for cross-OS remap preview.
+///
+/// # Errors
+///
+/// Returns [`CasError`] if header encoding, blob verification, encryption, or writing fails.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit port, platform tag, and policy inputs keep storage, cipher, and bounds decoupled"
+)]
+pub fn export_encrypted_bundle_with_platform<S, F: SafeFs, C: BundleCipher + 'static>(
+    store: &FlatCasStore,
+    fs: &F,
+    out_root: &VerifiedRoot,
+    out_rel: &CanonicalRelPath,
+    plan: ExportPlan<S, Sealed>,
+    cipher: &C,
+    created_at_unix: i64,
+    max_bundle_bytes: u64,
+    source_platform: Option<&str>,
+) -> Result<EncryptedBundleMeta, CasError> {
     let payload = plan.into_sealed_payload();
     let max_entries = ImportLimits::default().max_entries;
     if payload.entries.len() > max_entries {
@@ -149,6 +187,7 @@ pub fn export_encrypted_bundle<S, F: SafeFs, C: BundleCipher + 'static>(
         &payload.skipped_credentials,
         &ordered_entries,
         max_bundle_bytes,
+        source_platform,
     )?;
 
     let (ciphertext, written_payload_bytes) = stream_encrypted_bundle(
@@ -167,6 +206,7 @@ pub fn export_encrypted_bundle<S, F: SafeFs, C: BundleCipher + 'static>(
         fs.ensure_private_dir(out_root, Some(&parent_rel))?;
     }
     fs.write_atomic(out_root, out_rel, &ciphertext, PRIVATE_FILE_MODE)?;
+    let ciphertext_sha256 = *crate::ops::sha256_bytes(&ciphertext).as_bytes();
 
     Ok(EncryptedBundleMeta {
         snapshot_id: payload.snapshot_id,
@@ -174,6 +214,7 @@ pub fn export_encrypted_bundle<S, F: SafeFs, C: BundleCipher + 'static>(
         entry_count: ordered_entries.len(),
         total_plaintext_bytes: written_payload_bytes,
         ciphertext_bytes: ciphertext.len() as u64,
+        ciphertext_sha256,
         contains_credentials: payload.contains_credentials,
         contains_rotating_auth: prepared.contains_rotating_auth,
         skipped_credentials: payload.skipped_credentials,
@@ -186,6 +227,18 @@ struct PreparedExportHeader {
     contains_rotating_auth: bool,
 }
 
+fn validate_source_platform(platform: Option<&str>) -> Result<Option<String>, CasError> {
+    let Some(raw) = platform else {
+        return Ok(None);
+    };
+    match raw {
+        "linux" | "macos" | "windows" => Ok(Some(raw.to_owned())),
+        _ => Err(CasError::BundleFormat {
+            context: "unsupported source_platform value in bundle metadata".to_owned(),
+        }),
+    }
+}
+
 fn prepare_export_header(
     snapshot_id: &SnapshotId,
     created_at_unix: i64,
@@ -193,7 +246,9 @@ fn prepare_export_header(
     skipped_credentials: &[SkippedExportEntry],
     ordered_entries: &[bak_core::ExportEntry],
     max_bundle_bytes: u64,
+    source_platform: Option<&str>,
 ) -> Result<PreparedExportHeader, CasError> {
+    let validated_platform = validate_source_platform(source_platform)?;
     let mut seen_keys = HashSet::with_capacity(ordered_entries.len());
     let mut header_entries = Vec::with_capacity(ordered_entries.len());
     let mut total_plaintext_bytes = 0u64;
@@ -256,6 +311,7 @@ fn prepare_export_header(
         created_at_unix,
         contains_credentials,
         contains_rotating_auth,
+        source_platform: validated_platform.as_deref(),
         skipped_credentials: skipped_wire,
         entries: header_entries,
     };
@@ -589,11 +645,13 @@ pub fn import_encrypted_bundle_bytes<C: BundleCipher>(
         .into_restore_plan()
         .map_err(CoreError::from)?;
 
+    let source_platform = validate_source_platform(header.source_platform.as_deref())?;
     Ok(ImportedBundle {
         snapshot_id,
         created_at_unix: header.created_at_unix,
         contains_credentials,
         contains_rotating_auth,
+        source_platform,
         skipped_credentials,
         entries: staged,
         restore_plan,
@@ -760,6 +818,8 @@ struct BundleHeaderWire<'a> {
     created_at_unix: i64,
     contains_credentials: bool,
     contains_rotating_auth: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_platform: Option<&'a str>,
     skipped_credentials: Vec<SkippedEntryWire<'a>>,
     entries: Vec<BundleEntryWire<'a>>,
 }
@@ -790,6 +850,8 @@ struct BundleHeaderOwned {
     created_at_unix: i64,
     contains_credentials: bool,
     contains_rotating_auth: bool,
+    #[serde(default)]
+    source_platform: Option<String>,
     #[serde(default)]
     skipped_credentials: Vec<SkippedEntryOwned>,
     entries: Vec<BundleEntryOwned>,
