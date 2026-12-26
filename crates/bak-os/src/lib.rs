@@ -6,11 +6,16 @@ pub mod paths;
 pub mod scheduler;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util;
+pub mod tty;
 
 pub use bak_core::VERSION;
 pub use fs::{OsFs, WindowsAclStatus, inspect_private_dir_acl};
 pub use paths::{AuthoredEntry, EnvPaths, HARNESS_OVERRIDE_ENV_VARS, walk_authored};
 pub use scheduler::{LaunchdScheduler, NativeScheduler, SystemdUserScheduler, TaskScheduler};
+pub use tty::{
+    MAX_PASSPHRASE_BYTES, TtyError, confirm_passphrase, confirm_passphrase_from, prompt_passphrase,
+    read_passphrase_from,
+};
 
 #[cfg(test)]
 mod tests {

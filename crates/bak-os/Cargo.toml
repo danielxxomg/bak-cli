@@ -24,6 +24,7 @@ etcetera.workspace = true
 globset.workspace = true
 tempfile = { workspace = true, optional = true }
 walkdir.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
