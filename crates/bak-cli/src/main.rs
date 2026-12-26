@@ -6,6 +6,7 @@
 mod app;
 mod cli;
 mod collect;
+mod doctor_checks;
 mod format;
 #[cfg(feature = "mcp")]
 mod mcp_adapter;

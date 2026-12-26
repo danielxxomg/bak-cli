@@ -173,6 +173,13 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
         hint: None,
     });
 
+    crate::doctor_checks::collect_silent_data_loss_checks(
+        ctx,
+        &detected_agents,
+        &mut checks,
+        &mut warnings,
+    );
+
     let enabled_at = AppContext::format_enabled_at_unix(&config, now_unix);
     if config.include_credentials {
         let msg = format!(

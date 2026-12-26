@@ -1119,3 +1119,28 @@ fn wire_v1_new_schemas_should_match_live_json_keys() {
         );
     }
 }
+
+#[test]
+fn doctor_should_report_silent_data_loss_checks_without_leaking_commands() {
+    let env = IsolatedEnv::new();
+    fs::create_dir_all(&env.claude_dir).unwrap();
+    fs::write(
+        env.claude_dir.join("settings.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Edit, Write","hooks":[{"type":"command","command":"SENSITIVE_CMD_ARG"}]}]}}"#,
+    )
+    .unwrap();
+
+    let out = env.cmd().args(["doctor", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let json = parse_json(&out.stdout);
+    assert_envelope(&json, "doctor", true);
+    let checks = json["data"]["checks"].as_array().unwrap();
+    let find_check = |id: &str| checks.iter().find(|c| c["id"] == id).unwrap();
+
+    assert_eq!(find_check("claude-cleanup-period")["status"], "warn");
+    assert_eq!(find_check("hook-matcher-syntax")["status"], "warn");
+    assert_eq!(find_check("hook-wiring")["status"], "warn");
+    let raw_out = String::from_utf8_lossy(&out.stdout);
+    assert!(!raw_out.contains("SENSITIVE_CMD_ARG"));
+    assert!(!raw_out.contains("Edit, Write"));
+}
