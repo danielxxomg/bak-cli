@@ -5,8 +5,10 @@ use std::path::PathBuf;
 use bak_core::agents::{OsPlatform, find_harness};
 #[cfg(unix)]
 use bak_core::error::FsError;
+use bak_core::policy::{SkipDecision, classify_path, should_skip_snapshot};
 #[cfg(unix)]
-use bak_core::types::{CanonicalRelPath, EntryKind};
+use bak_core::types::EntryKind;
+use bak_core::types::{CanonicalRelPath, SensitivityClass};
 use bak_os::paths::{EnvPaths, walk_authored};
 use tempfile::TempDir;
 
@@ -256,4 +258,167 @@ fn walk_authored_skips_hard_skips_and_omarchy_symlinks_deterministically() {
         walk_authored(&root.join("does-not-exist"), &["config.json"], &[]).unwrap(),
         []
     );
+}
+
+#[test]
+fn cross_os_env_paths_resolve_phase1_harnesses_and_preserve_credential_exclusions() {
+    let linux =
+        EnvPaths::from_env_map(OsPlatform::Linux, &env_vec(&[("HOME", "/home/u")])).unwrap();
+    let mac = EnvPaths::from_env_map(OsPlatform::MacOs, &env_vec(&[("HOME", "/Users/u")])).unwrap();
+    let win = EnvPaths::from_env_map(
+        OsPlatform::Windows,
+        &env_vec(&[
+            ("USERPROFILE", "C:/Users/u"),
+            ("APPDATA", "C:/Users/u/AppData/Roaming"),
+            ("LOCALAPPDATA", "C:/Users/u/AppData/Local"),
+        ]),
+    )
+    .unwrap();
+
+    let opencode = find_harness("opencode").unwrap();
+    assert_eq!(
+        linux.resolve_harness_roots_with_slice(opencode, &[]),
+        vec![PathBuf::from("/home/u/.config/opencode")]
+    );
+    assert_eq!(
+        mac.resolve_harness_roots_with_slice(opencode, &[]),
+        vec![PathBuf::from("/Users/u/.config/opencode")]
+    );
+    assert_eq!(
+        win.resolve_harness_roots_with_slice(opencode, &[]),
+        vec![PathBuf::from("C:/Users/u").join(".config").join("opencode")]
+    );
+
+    let kilocode = find_harness("kilocode").unwrap();
+    assert!(
+        linux
+            .resolve_harness_roots_with_slice(kilocode, &[])
+            .contains(&PathBuf::from("/home/u/.kilo"))
+    );
+    assert!(
+        mac.resolve_harness_roots_with_slice(kilocode, &[])
+            .contains(&PathBuf::from("/Users/u/.kilo"))
+    );
+    assert!(
+        win.resolve_harness_roots_with_slice(kilocode, &[])
+            .contains(&PathBuf::from("C:/Users/u").join(".kilo"))
+    );
+
+    let antigravity = find_harness("antigravity").unwrap();
+    assert_eq!(
+        linux.resolve_harness_roots_with_slice(antigravity, &[]),
+        vec![
+            PathBuf::from("/home/u/.gemini/config"),
+            PathBuf::from("/home/u/.gemini/antigravity-cli"),
+            PathBuf::from("/home/u/.config/antigravity"),
+        ]
+    );
+    assert_eq!(
+        mac.resolve_harness_roots_with_slice(antigravity, &[]),
+        vec![
+            PathBuf::from("/Users/u/.gemini/config"),
+            PathBuf::from("/Users/u/.gemini/antigravity-cli"),
+        ]
+    );
+    assert_eq!(
+        win.resolve_harness_roots_with_slice(antigravity, &[]),
+        vec![
+            PathBuf::from("C:/Users/u").join(".gemini").join("config"),
+            PathBuf::from("C:/Users/u")
+                .join(".gemini")
+                .join("antigravity-cli"),
+        ]
+    );
+}
+
+#[test]
+fn cross_os_policy_exclusions_block_tier0_and_tier1_secrets() {
+    // Tier-0 and Tier-1 exclusions must still block secrets across Linux, macOS, and Windows path shapes.
+    let tier0 = [
+        ".config/omarchy/credentials/aa_key.txt",
+        ".local/state/omarchy/agents/accounts/default.json",
+        ".ssh/id_ed25519",
+        "Library/Keychains/login.keychain-db",
+        "AppData/Roaming/bak/v2/identity.txt",
+    ];
+    for raw in tier0 {
+        let parsed = CanonicalRelPath::parse(raw).unwrap();
+        assert!(
+            matches!(
+                classify_path(&parsed, &[]),
+                SensitivityClass::AlwaysExcluded { .. }
+            ),
+            "tier 0 must stay AlwaysExcluded for {raw}"
+        );
+        assert!(
+            matches!(
+                should_skip_snapshot(&parsed, true),
+                SkipDecision::SkipAlwaysExcluded { .. }
+            ),
+            "tier 0 must stay skipped even with include_credentials=true for {raw}"
+        );
+    }
+
+    let tier1 = [
+        ".config/antigravity/plugin-secrets.json",
+        "Library/Application Support/antigravity/plugin-secrets.json",
+        "AppData/Roaming/antigravity/plugin-secrets.json",
+        ".config/antigravity/credential-user-scope",
+        ".gemini/config/plugins/gdocs/auth.json",
+        ".config/opencode/secrets/provider.key",
+        ".kilo/rules/.env",
+        ".claude/.credentials.json",
+    ];
+    for raw in tier1 {
+        let parsed = CanonicalRelPath::parse(raw).unwrap();
+        assert!(
+            matches!(
+                classify_path(&parsed, &[]),
+                SensitivityClass::CredentialFile { .. }
+            ),
+            "tier 1 must stay CredentialFile for {raw}"
+        );
+        assert!(
+            matches!(
+                should_skip_snapshot(&parsed, false),
+                SkipDecision::SkipCredential { .. }
+            ),
+            "tier 1 must stay skipped when include_credentials=false for {raw}"
+        );
+    }
+}
+
+#[test]
+fn cursor_skips_omarchy_stock_symlinks_and_kilocode_includes_rules_dir() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+
+    std::fs::create_dir_all(root.join("rules")).unwrap();
+    std::fs::write(root.join("rules/team.md"), b"# rules").unwrap();
+    std::fs::create_dir_all(root.join("log")).unwrap();
+    std::fs::write(root.join("log/runtime.log"), b"log").unwrap();
+
+    let kilo = find_harness("kilocode").unwrap();
+    let kilo_entries = walk_authored(root, kilo.authored_includes, kilo.hard_skips).unwrap();
+    let kilo_paths: Vec<&str> = kilo_entries.iter().map(|e| e.rel_path.as_str()).collect();
+    assert_eq!(kilo_paths, vec!["rules/team.md"]);
+
+    #[cfg(unix)]
+    {
+        let cursor_dir = TempDir::new().unwrap();
+        let cursor_root = cursor_dir.path();
+        std::fs::create_dir_all(cursor_root.join("skills/custom")).unwrap();
+        std::fs::write(cursor_root.join("skills/custom/SKILL.md"), b"# custom").unwrap();
+        std::os::unix::fs::symlink(
+            "/usr/share/omarchy/default/agents/skills/omarchy",
+            cursor_root.join("skills/omarchy"),
+        )
+        .unwrap();
+
+        let cursor = find_harness("cursor").unwrap();
+        let cursor_entries =
+            walk_authored(cursor_root, cursor.authored_includes, cursor.hard_skips).unwrap();
+        let cursor_paths: Vec<&str> = cursor_entries.iter().map(|e| e.rel_path.as_str()).collect();
+        assert_eq!(cursor_paths, vec!["skills/custom/SKILL.md"]);
+    }
 }

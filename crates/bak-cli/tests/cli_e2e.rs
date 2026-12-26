@@ -51,7 +51,7 @@ impl IsolatedEnv {
         let xdg_state = root.join("xdg-state");
         let store_dir = xdg_data.join("bak/v2/store");
         let config_file = xdg_config.join("bak/v2/config.toml");
-        let opencode_dir = if cfg!(windows) {
+        let opencode_dir = if cfg!(any(target_os = "macos", windows)) {
             home.join(".config").join("opencode")
         } else {
             xdg_config.join("opencode")

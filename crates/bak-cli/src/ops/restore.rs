@@ -24,8 +24,8 @@ use zeroize::Zeroizing;
 
 use crate::app::AppContext;
 use crate::collect::{
-    LiveState, PendingTokenRecord, agent_for_path, consume_pending_token, find_pending_token,
-    read_live_state, resolve_live_location, save_pending_token,
+    LiveState, PendingTokenRecord, consume_pending_token, find_pending_token,
+    is_allowed_live_copy_source, read_live_state, resolve_live_location, save_pending_token,
 };
 use crate::wire::{CliError, ErrorCode};
 
@@ -753,7 +753,7 @@ fn read_copy_source_from_live<F: SafeFs>(
     ) {
         return skip("resolved copy target is excluded by policy");
     }
-    if target_canonical.is_none_or(|canonical| agent_for_path(canonical).is_none()) {
+    if target_canonical.is_none_or(|canonical| !is_allowed_live_copy_source(canonical)) {
         return skip("resolved copy target is outside tracked agent directories");
     }
     if !base_dir.exists() {
