@@ -284,6 +284,77 @@ fn apply_targets_with_rollback_should_report_rollback_errors() {
 }
 
 #[test]
+fn apply_targets_with_fs_should_skip_unchanged_regular_files_and_not_count_them() {
+    let temp = TempDir::new().unwrap();
+    let ctx = test_ctx(&temp);
+    let store = ctx.ensure_store().unwrap();
+    let mem = bak_os::test_util::MemoryFs::new();
+    let root = OsFs::verify_root(&ctx.paths.config_root).unwrap();
+
+    let unchanged_canon = CanonicalRelPath::parse(".config/opencode/unchanged.json").unwrap();
+    let changed_canon = CanonicalRelPath::parse(".config/opencode/changed.json").unwrap();
+    let unchanged_rel = CanonicalRelPath::parse("opencode/unchanged.json").unwrap();
+    let changed_rel = CanonicalRelPath::parse("opencode/changed.json").unwrap();
+
+    let same_bytes = br#"{"same":true}"#;
+    let old_bytes = br#"{"v":1}"#;
+    let new_bytes = br#"{"v":2}"#;
+    mem.write_atomic(&root, &unchanged_rel, same_bytes, 0o600)
+        .unwrap();
+    mem.write_atomic(&root, &changed_rel, old_bytes, 0o600)
+        .unwrap();
+
+    let targets = vec![
+        RestoreTarget {
+            path: unchanged_canon.clone(),
+            kind: EntryKind::Regular,
+            digest: Some(sha256_bytes(same_bytes)),
+            mode: 0o600,
+        },
+        RestoreTarget {
+            path: changed_canon.clone(),
+            kind: EntryKind::Regular,
+            digest: Some(sha256_bytes(new_bytes)),
+            mode: 0o600,
+        },
+    ];
+    let payloads = vec![
+        Some(Zeroizing::new(same_bytes.to_vec())),
+        Some(Zeroizing::new(new_bytes.to_vec())),
+    ];
+    let rollback = vec![
+        RollbackEntry::Regular {
+            path: unchanged_canon,
+            digest: sha256_bytes(same_bytes),
+            mode: 0o600,
+        },
+        RollbackEntry::Regular {
+            path: changed_canon,
+            digest: sha256_bytes(old_bytes),
+            mode: 0o600,
+        },
+    ];
+
+    let (applied, warnings) = apply_targets_with_fs(
+        &ctx.paths,
+        &store,
+        &mem,
+        &targets,
+        &payloads,
+        &rollback,
+        ApplyPolicy {
+            symlink_policy: SymlinkPolicy::PlatformDefault,
+            include_credentials: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(applied, 1);
+    assert!(warnings.is_empty());
+    assert_eq!(mem.read_file(&root, &changed_rel).unwrap(), new_bytes);
+    assert_eq!(mem.read_file(&root, &unchanged_rel).unwrap(), same_bytes);
+}
+
+#[test]
 fn symlink_policy_should_always_reject_escaping_target_under_every_policy() {
     let temp = TempDir::new().unwrap();
     let ctx = test_ctx(&temp);

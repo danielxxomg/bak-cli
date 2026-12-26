@@ -922,6 +922,38 @@ pub(crate) fn apply_targets_with_rollback(
     )
 }
 
+fn regular_matches_live<F: SafeFs>(
+    paths: &EnvPaths,
+    fs: &F,
+    canonical_path: &CanonicalRelPath,
+    expected_bytes: &[u8],
+    expected_mode: u32,
+) -> bool {
+    let Some(loc) = resolve_live_location(paths, canonical_path) else {
+        return false;
+    };
+    if !loc.base_dir.exists() {
+        return false;
+    }
+    let Ok(root) = AppContext::verify_existing_dir(&loc.base_dir) else {
+        return false;
+    };
+    let Ok(meta) = fs.metadata(&root, &loc.rel_path) else {
+        return false;
+    };
+    if meta.kind != EntryKind::Regular || meta.size != expected_bytes.len() as u64 {
+        return false;
+    }
+    #[cfg(unix)]
+    if (meta.mode & 0o777) != (expected_mode & 0o777) {
+        return false;
+    }
+    #[cfg(not(unix))]
+    let _ = expected_mode;
+    fs.read_file(&root, &loc.rel_path)
+        .is_ok_and(|existing| existing == expected_bytes)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "apply loop enforces symlink policy, OS fallbacks, and reverse-order rollback"
@@ -943,6 +975,9 @@ pub(crate) fn apply_targets_with_fs<F: SafeFs>(
         let res = match &target.kind {
             EntryKind::Regular => {
                 let bytes = payload.as_deref().map_or(&[][..], Vec::as_slice);
+                if regular_matches_live(paths, fs, &target.path, bytes, target.mode) {
+                    continue;
+                }
                 write_regular_with_fs(paths, fs, &target.path, bytes, target.mode)
             }
             EntryKind::Symlink { target: link } => {

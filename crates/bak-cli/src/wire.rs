@@ -668,7 +668,11 @@ pub(crate) struct RestoreData {
     pub(crate) expires_at: Option<String>,
     /// Pre-restore safety snapshot ID emitted only in applied phase.
     pub(crate) safety_snapshot_id: Option<String>,
-    /// Number of entries restored (`0` in preview phase).
+    /// Number of entries actually written/applied (`0` in preview phase; unchanged regular files are skipped and not counted).
+    ///
+    /// Note: a separate `unchanged_count` JSON field is intentionally deferred past `wire/v1`
+    /// because `schemas/v1/restore.schema.json` sets `additionalProperties: false` and
+    /// `bak-vscode` validates exact keys.
     pub(crate) restored_count: u64,
     /// Number of credential-flagged entries skipped.
     pub(crate) skipped_credential_count: u64,
