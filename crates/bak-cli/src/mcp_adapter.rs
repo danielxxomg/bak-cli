@@ -292,3 +292,167 @@ fn map_restore(data: RestoreOutcome) -> McpRestoreData {
         warnings: data.warnings,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use bak_core::{OsPlatform, SnapshotId};
+    use bak_os::{EnvPaths, OsFs};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn isolated_service(temp: &TempDir) -> (CliBakService, std::path::PathBuf) {
+        let root = temp.path();
+        let home_dir = root.join("home");
+        let config_root = root.join("config");
+        let data_root = root.join("data");
+        let state_root = root.join("state");
+        let opencode_dir = config_root.join("opencode");
+        fs::create_dir_all(&home_dir).unwrap();
+        fs::create_dir_all(&opencode_dir).unwrap();
+        fs::create_dir_all(&data_root).unwrap();
+        fs::create_dir_all(&state_root).unwrap();
+        let oc_file = opencode_dir.join("opencode.json");
+        fs::write(&oc_file, r#"{"theme":"nord"}"#).unwrap();
+
+        let ctx = AppContext {
+            paths: EnvPaths {
+                platform: OsPlatform::Linux,
+                config_file: config_root.join("bak/v2/config.toml"),
+                store_dir: data_root.join("bak/v2/store"),
+                state_dir: state_root.join("bak/v2"),
+                v1_legacy_config_hint: config_root.join("bak/config.json"),
+                home_dir,
+                config_root,
+                data_root,
+                state_root,
+            },
+            env_overrides: Vec::new(),
+            fs: OsFs::new(),
+        };
+        (CliBakService::new(ctx), oc_file)
+    }
+
+    #[test]
+    fn cli_bak_service_roundtrips_status_snap_list_diff_and_restore() {
+        let temp = TempDir::new().unwrap();
+        let (svc, oc_file) = isolated_service(&temp);
+
+        let initial_status = svc.status().unwrap();
+        assert_eq!(initial_status.state, StatusStateDto::Uninitialized);
+
+        let snap = svc
+            .snap(SnapRequest {
+                label: Some("baseline".to_owned()),
+                if_changed: true,
+            })
+            .unwrap();
+        assert!(snap.created);
+        let snap_id = snap.snapshot_id.unwrap();
+
+        let list = svc
+            .list(ListRequest {
+                limit: 10,
+                cursor: None,
+                agent: Some("opencode".to_owned()),
+            })
+            .unwrap();
+        assert_eq!(list.snapshots.len(), 1);
+        assert_eq!(list.snapshots[0].id, snap_id);
+
+        fs::write(&oc_file, r#"{"theme":"gruvbox"}"#).unwrap();
+        let diff = svc
+            .diff(DiffRequest {
+                from: Some(SnapshotRef::Snapshot(SnapshotId::parse(&snap_id).unwrap())),
+                to: SnapshotRef::Live,
+                path: None,
+                stat_only: false,
+                max_lines: 100,
+            })
+            .unwrap();
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].status, DiffStatusDto::Modified);
+
+        let preview = svc
+            .restore_preview(RestorePreviewRequest {
+                snapshot_id: Some(SnapshotId::parse(&snap_id).unwrap()),
+                paths: None,
+            })
+            .unwrap();
+        assert_eq!(preview.phase, RestorePhaseDto::Preview);
+        let token = preview.confirm_token.unwrap();
+
+        let applied = svc
+            .restore(RestoreRequest {
+                snapshot_id: Some(SnapshotId::parse(&snap_id).unwrap()),
+                paths: None,
+                confirm_token: token,
+            })
+            .unwrap();
+        assert_eq!(applied.phase, RestorePhaseDto::Applied);
+        assert_eq!(applied.restored_count, 1);
+        assert_eq!(fs::read_to_string(&oc_file).unwrap(), r#"{"theme":"nord"}"#);
+    }
+
+    #[test]
+    fn map_cli_error_and_reason_cover_all_variants() {
+        let pairs = [
+            (ErrorCode::DriftConflict, ServiceErrorCode::DriftConflict),
+            (ErrorCode::TokenExpired, ServiceErrorCode::TokenExpired),
+            (
+                ErrorCode::CredentialPolicyBlocked,
+                ServiceErrorCode::CredentialPolicyBlocked,
+            ),
+            (
+                ErrorCode::EncryptionRequired,
+                ServiceErrorCode::EncryptionRequired,
+            ),
+            (
+                ErrorCode::ValidationError,
+                ServiceErrorCode::ValidationError,
+            ),
+            (ErrorCode::IoError, ServiceErrorCode::IoError),
+            (ErrorCode::CasCorrupt, ServiceErrorCode::CasCorrupt),
+            (ErrorCode::LockBusy, ServiceErrorCode::LockBusy),
+            (ErrorCode::EnvMissing, ServiceErrorCode::EnvMissing),
+            (
+                ErrorCode::UnsupportedOperation,
+                ServiceErrorCode::UnsupportedOperation,
+            ),
+            (
+                ErrorCode::ScanFoundSecrets,
+                ServiceErrorCode::ScanFoundSecrets,
+            ),
+        ];
+        for (src, expected) in pairs {
+            let err = map_cli_error(CliError::new(
+                src,
+                "sample error",
+                true,
+                Some("try again".to_owned()),
+            ));
+            assert_eq!(err.code, expected);
+            assert!(err.retryable);
+        }
+
+        assert_eq!(
+            map_reason(SnapshotReason::Manual),
+            SnapshotReasonDto::Manual
+        );
+        assert_eq!(
+            map_reason(SnapshotReason::Scheduled),
+            SnapshotReasonDto::Scheduled
+        );
+        assert_eq!(map_reason(SnapshotReason::Hook), SnapshotReasonDto::Hook);
+        assert_eq!(
+            map_reason(SnapshotReason::PreRestore),
+            SnapshotReasonDto::PreRestore
+        );
+        assert_eq!(
+            map_reason(SnapshotReason::PreExport),
+            SnapshotReasonDto::PreExport
+        );
+    }
+}
