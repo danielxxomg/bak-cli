@@ -1031,6 +1031,7 @@ mod tests {
             seg1 in "[a-z]{1,8}",
             seg2 in "[a-z]{1,8}",
         ) {
+            prop_assume!(!is_windows_reserved_name(&seg1) && !is_windows_reserved_name(&seg2));
             let lower = CanonicalRelPath::parse(&format!("{seg1}/{seg2}.json")).unwrap();
             let upper = CanonicalRelPath::parse(&format!(
                 "{}/{}.JSON",
