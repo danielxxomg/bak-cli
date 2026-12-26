@@ -81,7 +81,7 @@ pub(crate) fn collect_silent_data_loss_checks(
 
 fn read_json_config_bounded(ctx: &AppContext, canonical_rel: &str) -> Option<Value> {
     let rel = CanonicalRelPath::parse(canonical_rel).ok()?;
-    let loc = resolve_live_location(&ctx.paths, &rel)?;
+    let loc = resolve_live_location(&ctx.paths, &ctx.env_overrides, &rel)?;
     if !loc.base_dir.exists() {
         return None;
     }
@@ -266,6 +266,7 @@ mod tests {
                 data_root,
                 state_root,
             },
+            env_overrides: Vec::new(),
             fs: OsFs::new(),
         }
     }

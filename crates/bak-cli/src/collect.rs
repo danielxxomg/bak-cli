@@ -124,12 +124,15 @@ pub(crate) struct PendingTokenRecord {
     pub(crate) expires_at_unix: i64,
 }
 
-/// Builds all mapped harness roots for the active [`EnvPaths`].
+/// Builds all mapped harness roots for the active [`EnvPaths`] and injected env overrides.
 #[must_use]
-pub(crate) fn mapped_roots(paths: &EnvPaths) -> Vec<MappedRoot> {
+pub(crate) fn mapped_roots(
+    paths: &EnvPaths,
+    env_overrides: &[(String, String)],
+) -> Vec<MappedRoot> {
     let mut out = Vec::new();
     for spec in HARNESS_SPECS {
-        for resolved in paths.resolve_harness_roots_from_process(spec) {
+        for resolved in paths.resolve_harness_roots_with_slice(spec, env_overrides) {
             let (fs_root, canonical_prefix, rel_base) = classify_root(paths, spec, &resolved);
             out.push(MappedRoot {
                 agent: spec.id,
@@ -227,10 +230,14 @@ pub(crate) fn agent_for_path(canonical_path: &CanonicalRelPath) -> Option<&'stat
     None
 }
 
-fn best_mapped_root(paths: &EnvPaths, canonical_path: &CanonicalRelPath) -> Option<MappedRoot> {
+fn best_mapped_root(
+    paths: &EnvPaths,
+    env_overrides: &[(String, String)],
+    canonical_path: &CanonicalRelPath,
+) -> Option<MappedRoot> {
     let key = canonical_path.case_fold_key();
     let mut best: Option<(usize, MappedRoot)> = None;
-    for root in mapped_roots(paths) {
+    for root in mapped_roots(paths, env_overrides) {
         let prefix = root.canonical_prefix.to_lowercase();
         let prefix_with_slash = format!("{prefix}/");
         if key.as_str().starts_with(&prefix_with_slash) {
@@ -247,12 +254,13 @@ fn best_mapped_root(paths: &EnvPaths, canonical_path: &CanonicalRelPath) -> Opti
 #[must_use]
 pub(crate) fn agent_for_canonical_path(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     canonical_path: &CanonicalRelPath,
 ) -> Option<&'static str> {
     if canonical_path.case_fold_key().as_str() == CLAUDE_STATE_FILE {
         return Some("claude");
     }
-    best_mapped_root(paths, canonical_path).map(|root| root.agent)
+    best_mapped_root(paths, env_overrides, canonical_path).map(|root| root.agent)
 }
 
 /// Formats a redacted placeholder remap target (`{{HOME}}/...`, `{{CONFIG}}/...`, `{{DATA}}/...`)
@@ -260,9 +268,10 @@ pub(crate) fn agent_for_canonical_path(
 #[must_use]
 pub(crate) fn placeholder_target_for_path(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     canonical_path: &CanonicalRelPath,
 ) -> String {
-    let Some(loc) = resolve_live_location(paths, canonical_path) else {
+    let Some(loc) = resolve_live_location(paths, env_overrides, canonical_path) else {
         return format!("{{{{HOME}}}}/{}", canonical_path.as_str());
     };
     let root_tag = if loc.base_dir == paths.config_root {
@@ -279,6 +288,7 @@ pub(crate) fn placeholder_target_for_path(
 #[must_use]
 pub(crate) fn resolve_live_location(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     canonical_path: &CanonicalRelPath,
 ) -> Option<ResolvedLiveLocation> {
     if canonical_path.case_fold_key().as_str() == CLAUDE_STATE_FILE {
@@ -288,7 +298,7 @@ pub(crate) fn resolve_live_location(
         });
     }
 
-    if let Some(root) = best_mapped_root(paths, canonical_path) {
+    if let Some(root) = best_mapped_root(paths, env_overrides, canonical_path) {
         let suffix =
             strip_prefix_case_insensitive(canonical_path.as_str(), &root.canonical_prefix)?;
         let physical_rel_str = if root.rel_base.is_empty() {
@@ -323,7 +333,7 @@ pub(crate) fn collect_authored_entries(
     config: &AppConfig,
     filter_agent: Option<&str>,
 ) -> Result<CollectionResult, CliError> {
-    let roots = mapped_roots(&ctx.paths);
+    let roots = mapped_roots(&ctx.paths, &ctx.env_overrides);
     let mut entries = Vec::new();
     let mut seen_keys = HashSet::<CaseFoldKey>::new();
     let mut result = CollectionResult::default();
@@ -576,9 +586,12 @@ fn collect_claude_state_file(
 
 /// Lists detected harness IDs without reading file contents (fast, read-only).
 #[must_use]
-pub(crate) fn detect_tracked_agents(paths: &EnvPaths) -> Vec<String> {
+pub(crate) fn detect_tracked_agents(
+    paths: &EnvPaths,
+    env_overrides: &[(String, String)],
+) -> Vec<String> {
     let mut set = BTreeSet::new();
-    for root in mapped_roots(paths) {
+    for root in mapped_roots(paths, env_overrides) {
         let dir = if root.rel_base.is_empty() {
             root.fs_root
         } else {
@@ -598,7 +611,11 @@ pub(crate) fn detect_tracked_agents(paths: &EnvPaths) -> Vec<String> {
 ///
 /// Zero lock acquisition, zero CAS I/O, zero TOML loading. Returns the matched agent ID.
 #[must_use]
-pub(crate) fn match_watched_hook_path(paths: &EnvPaths, raw_path: &str) -> Option<&'static str> {
+pub(crate) fn match_watched_hook_path(
+    paths: &EnvPaths,
+    env_overrides: &[(String, String)],
+    raw_path: &str,
+) -> Option<&'static str> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         return None;
@@ -621,7 +638,7 @@ pub(crate) fn match_watched_hook_path(paths: &EnvPaths, raw_path: &str) -> Optio
         return Some("claude");
     }
 
-    for root in mapped_roots(paths) {
+    for root in mapped_roots(paths, env_overrides) {
         let dir = if root.rel_base.is_empty() {
             root.fs_root
         } else {
@@ -663,11 +680,14 @@ pub(crate) fn match_watched_hook_path(paths: &EnvPaths, raw_path: &str) -> Optio
 /// Scans harness authored roots for Omarchy stock symlinks and dangling symlinks
 /// without dereferencing symlink chains.
 #[must_use]
-pub(crate) fn scan_symlinks_readonly(paths: &EnvPaths) -> SymlinkScanReport {
+pub(crate) fn scan_symlinks_readonly(
+    paths: &EnvPaths,
+    env_overrides: &[(String, String)],
+) -> SymlinkScanReport {
     let mut report = SymlinkScanReport::default();
     let mut seen_broken = BTreeSet::new();
 
-    for root in mapped_roots(paths) {
+    for root in mapped_roots(paths, env_overrides) {
         let harness_dir = if root.rel_base.is_empty() {
             root.fs_root.clone()
         } else {
@@ -804,7 +824,7 @@ pub(crate) fn read_live_state(
     ctx: &AppContext,
     canonical_path: &CanonicalRelPath,
 ) -> Result<LiveState, CliError> {
-    let Some(loc) = resolve_live_location(&ctx.paths, canonical_path) else {
+    let Some(loc) = resolve_live_location(&ctx.paths, &ctx.env_overrides, canonical_path) else {
         return Ok(LiveState::Absent);
     };
     if !loc.base_dir.exists() {

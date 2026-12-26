@@ -33,7 +33,7 @@ pub(crate) fn use_case_status(
     now_unix: i64,
 ) -> Result<UseCaseOutput<StatusOutcome>, CliError> {
     let config = ctx.load_config_readonly()?;
-    let tracked_agents = detect_tracked_agents(&ctx.paths);
+    let tracked_agents = detect_tracked_agents(&ctx.paths, &ctx.env_overrides);
     let mut warnings = Vec::new();
     if let Some(w) = AppContext::credential_warning_at(&config, now_unix) {
         warnings.push(w);

@@ -282,7 +282,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             finish(
                 "init",
                 args.json,
-                init::run_init(&ctx, &input, &scheduler, exe_str),
+                init::run_init(&ctx, &input, &scheduler, exe_str, now_unix),
                 |out, data| format::write_init(out, data),
             )
         }

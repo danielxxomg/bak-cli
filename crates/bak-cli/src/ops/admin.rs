@@ -157,7 +157,7 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
         .any(|w| w == "scheduler is installed but disabled");
     checks.push(build_scheduler_doctor_check(&sched, sched_disabled));
 
-    let detected_agents = detect_tracked_agents(&ctx.paths);
+    let detected_agents = detect_tracked_agents(&ctx.paths, &ctx.env_overrides);
     checks.push(DoctorCheckWire {
         id: "detected-agents".to_owned(),
         status: WireCheckStatus::Pass,
@@ -216,7 +216,7 @@ pub(crate) fn use_case_doctor(ctx: &AppContext, now_unix: i64) -> CommandOutput<
         });
     }
 
-    let symlink_report = scan_symlinks_readonly(&ctx.paths);
+    let symlink_report = scan_symlinks_readonly(&ctx.paths, &ctx.env_overrides);
     if !symlink_report.broken_symlinks.is_empty() {
         let msg = format!(
             "{} broken symlink(s) detected",
@@ -400,7 +400,8 @@ pub(crate) fn handle_hook_event_bytes(
 
     let candidates = extract_hook_candidates(raw);
     let matched = candidates.iter().find_map(|candidate| {
-        match_watched_hook_path(&ctx.paths, candidate).map(|agent| (agent, candidate.as_str()))
+        match_watched_hook_path(&ctx.paths, &ctx.env_overrides, candidate)
+            .map(|agent| (agent, candidate.as_str()))
     });
     let Some((agent, matched_path)) = matched else {
         return (allow_decision(), 0);

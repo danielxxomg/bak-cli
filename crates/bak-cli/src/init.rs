@@ -49,13 +49,14 @@ pub(crate) fn run_init<S: Scheduler>(
     input: &InitInput,
     scheduler: &S,
     exe_path: Option<&str>,
+    now_unix: i64,
 ) -> Result<CommandOutput<InitData>, CliError> {
     let slug = ProfileSlug::parse(&input.slug)
         .map_err(|err| CliError::validation(format!("init slug: {err}")))?;
     let config = ctx.load_config_readonly()?;
-    let detected_agents = crate::collect::detect_tracked_agents(&ctx.paths);
+    let detected_agents = crate::collect::detect_tracked_agents(&ctx.paths, &ctx.env_overrides);
     let mut warnings = Vec::new();
-    if let Some(warning) = AppContext::credential_warning_at(&config, AppContext::now_unix()) {
+    if let Some(warning) = AppContext::credential_warning_at(&config, now_unix) {
         warnings.push(warning);
     }
     if ctx.paths.v1_legacy_config_hint.exists() {
@@ -183,6 +184,7 @@ mod tests {
                 data_root,
                 state_root,
             },
+            env_overrides: Vec::new(),
             fs: OsFs::new(),
         }
     }
@@ -210,6 +212,7 @@ mod tests {
             },
             &fake,
             Some("/usr/local/bin/bak"),
+            1_766_664_000,
         )
         .unwrap();
 
@@ -222,7 +225,7 @@ mod tests {
                 .iter()
                 .all(|c| { matches!(c, bak_os::test_util::SchedulerCall::Status { .. }) })
         );
-        assert!(out.data.detected_agents.contains(&"claude".to_owned()));
+        assert_eq!(out.data.detected_agents, vec!["claude".to_owned()]);
         assert!(out.data.hook_snippets.iter().any(|s| s.agent == "claude"));
         assert!(out.data.mcp_snippet.contains("\"mcp\""));
         assert_eq!(
@@ -246,7 +249,14 @@ mod tests {
             interactive_tty: false,
         };
 
-        let first = run_init(&ctx, &input, &fake, Some("/usr/local/bin/bak")).unwrap();
+        let first = run_init(
+            &ctx,
+            &input,
+            &fake,
+            Some("/usr/local/bin/bak"),
+            1_766_664_000,
+        )
+        .unwrap();
         assert!(!first.data.dry_run);
         assert!(first.data.store_ready);
         assert_eq!(first.data.scheduler_action, "installed");
@@ -256,7 +266,14 @@ mod tests {
             Some(900)
         );
 
-        let second = run_init(&ctx, &input, &fake, Some("/usr/local/bin/bak")).unwrap();
+        let second = run_init(
+            &ctx,
+            &input,
+            &fake,
+            Some("/usr/local/bin/bak"),
+            1_766_664_001,
+        )
+        .unwrap();
         assert_eq!(second.data.scheduler_action, "already-installed");
     }
 
@@ -278,6 +295,7 @@ mod tests {
             },
             &fake,
             Some("/usr/local/bin/bak"),
+            1_766_664_000,
         )
         .unwrap_err();
         assert_eq!(err.exit_code(), std::process::ExitCode::from(2));

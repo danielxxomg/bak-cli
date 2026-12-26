@@ -50,6 +50,7 @@ fn test_ctx(temp: &TempDir) -> AppContext {
             state_dir,
             v1_legacy_config_hint,
         },
+        env_overrides: Vec::new(),
         fs: OsFs::new(),
     }
 }
@@ -229,10 +230,10 @@ fn apply_targets_with_rollback_should_report_rollback_errors() {
     let p1 = CanonicalRelPath::parse(".claude/a.json").unwrap();
     let p2 = CanonicalRelPath::parse(".claude/sub/b.json").unwrap();
     let original = b"{\"old\":true}";
-    write_regular_with_fs(&ctx.paths, &ctx.fs, &p1, original, 0o600).unwrap();
+    write_regular_with_fs(&ctx.paths, &[], &ctx.fs, &p1, original, 0o600).unwrap();
     // Block p2 write by placing a regular file where its parent directory must be.
     let blocker = CanonicalRelPath::parse(".claude/sub").unwrap();
-    write_regular_with_fs(&ctx.paths, &ctx.fs, &blocker, b"not-a-dir", 0o600).unwrap();
+    write_regular_with_fs(&ctx.paths, &[], &ctx.fs, &blocker, b"not-a-dir", 0o600).unwrap();
 
     let missing_digest = sha256_bytes(b"missing-blob-bytes");
     let targets = vec![
@@ -337,6 +338,7 @@ fn apply_targets_with_fs_should_skip_unchanged_regular_files_and_not_count_them(
 
     let (applied, warnings) = apply_targets_with_fs(
         &ctx.paths,
+        &[],
         &store,
         &mem,
         &targets,
@@ -399,6 +401,7 @@ fn symlink_policy_should_always_reject_escaping_target_under_every_policy() {
 
         let (applied, warnings) = apply_targets_with_fs(
             &ctx.paths,
+            &[],
             &store,
             &mem,
             &targets,
@@ -468,6 +471,7 @@ fn symlink_policy_skip_should_preserve_existing_entry_and_apply_siblings() {
 
     let (applied, warnings) = apply_targets_with_fs(
         &ctx.paths,
+        &[],
         &store,
         &mem,
         &targets,
@@ -535,6 +539,7 @@ fn symlink_policy_copy_content_should_copy_batch_and_safe_live_targets() {
 
     let (applied, _warnings) = apply_targets_with_fs(
         &ctx.paths,
+        &[],
         &store,
         &mem,
         &targets,
@@ -618,6 +623,7 @@ fn symlink_policy_copy_content_should_skip_credentials_chains_and_untracked_targ
 
     let (applied, warnings) = apply_targets_with_fs(
         &ctx.paths,
+        &[],
         &store,
         &mem,
         &targets,
@@ -692,6 +698,7 @@ fn unsupported_symlinks_should_fallback_or_skip_without_rolling_back_or_deleting
         .unwrap();
     let (applied, warnings) = apply_targets_with_fs(
         &ctx.paths,
+        &[],
         &store,
         &mem_preserve,
         &targets,
@@ -723,6 +730,7 @@ fn unsupported_symlinks_should_fallback_or_skip_without_rolling_back_or_deleting
     mem_default.set_simulate_unsupported_symlinks(true);
     let (applied_default, warnings_default) = apply_targets_with_fs(
         &ctx.paths,
+        &[],
         &store,
         &mem_default,
         &targets,

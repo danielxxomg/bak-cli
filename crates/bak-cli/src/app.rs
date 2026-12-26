@@ -11,11 +11,13 @@ use crate::wire::{CliError, ErrorCode, WireSchedulerBackend};
 
 const SCHEDULER_META_REL: &str = "state/scheduler.json";
 
-/// Runtime application context holding resolved OS paths and filesystem port.
+/// Runtime application context holding resolved OS paths, captured env overrides, and filesystem port.
 #[derive(Debug, Clone)]
 pub(crate) struct AppContext {
     /// Cross-OS resolved directories and legacy v1 hint.
     pub(crate) paths: EnvPaths,
+    /// Captured harness root environment overrides (`bak_os::HARNESS_OVERRIDE_ENV_VARS`).
+    pub(crate) env_overrides: Vec<(String, String)>,
     /// Stateless hardened OS filesystem adapter.
     pub(crate) fs: OsFs,
 }
@@ -40,8 +42,13 @@ impl AppContext {
         if let Some(store_override) = non_empty_env("BAK_STORE_DIR") {
             paths.store_dir = PathBuf::from(store_override);
         }
+        let env_overrides = bak_os::HARNESS_OVERRIDE_ENV_VARS
+            .iter()
+            .filter_map(|&key| non_empty_env(key).map(|val| (key.to_owned(), val)))
+            .collect();
         Ok(Self {
             paths,
+            env_overrides,
             fs: OsFs::new(),
         })
     }

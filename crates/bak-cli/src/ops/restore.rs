@@ -210,7 +210,7 @@ fn preview_snapshot_restore(
         let state = read_live_state(ctx, &entry.path)?;
         let kind = entry.to_entry_kind();
         if let EntryKind::Symlink { ref target } = kind {
-            if !is_safe_symlink_target(&ctx.paths, &entry.path, target) {
+            if !is_safe_symlink_target(&ctx.paths, &ctx.env_overrides, &entry.path, target) {
                 warnings.push(format!(
                     "symlink '{}' has non-relative or root-escaping target and will be skipped (existing entry preserved)",
                     entry.path.as_str()
@@ -586,10 +586,11 @@ enum SymlinkWriteOutcome {
 
 pub(crate) fn is_safe_symlink_target(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     canonical_path: &CanonicalRelPath,
     target: &str,
 ) -> bool {
-    resolve_live_location(paths, canonical_path)
+    resolve_live_location(paths, env_overrides, canonical_path)
         .is_some_and(|loc| validate_relative_symlink_target(&loc.rel_path, target).is_ok())
 }
 
@@ -640,12 +641,13 @@ const fn sanitize_copied_mode(mode: u32) -> u32 {
 
 fn build_batch_regular_map(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     targets: &[RestoreTarget],
 ) -> BTreeMap<(PathBuf, CaseFoldKey), BatchRegularSource> {
     let mut map = BTreeMap::new();
     for (idx, target) in targets.iter().enumerate() {
         if target.kind == EntryKind::Regular
-            && let Some(loc) = resolve_live_location(paths, &target.path)
+            && let Some(loc) = resolve_live_location(paths, env_overrides, &target.path)
         {
             map.insert(
                 (loc.base_dir, loc.rel_path.case_fold_key()),
@@ -659,8 +661,13 @@ fn build_batch_regular_map(
     map
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicitly injects env overrides alongside EnvPaths and SafeFs for isolated tests"
+)]
 fn resolve_copy_source<F: SafeFs>(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     fs: &F,
     link_path: &CanonicalRelPath,
     link_target: &str,
@@ -668,7 +675,7 @@ fn resolve_copy_source<F: SafeFs>(
     payloads: &[Option<Zeroizing<Vec<u8>>>],
     include_credentials: bool,
 ) -> CopySourceResult {
-    let Some(loc) = resolve_live_location(paths, link_path) else {
+    let Some(loc) = resolve_live_location(paths, env_overrides, link_path) else {
         return CopySourceResult::Skipped(format!(
             "skipped symlink '{}': unable to resolve live location",
             link_path.as_str()
@@ -767,12 +774,13 @@ fn read_copy_source_from_live<F: SafeFs>(
 
 pub(crate) fn write_regular_with_fs<F: SafeFs>(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     fs: &F,
     canonical_path: &CanonicalRelPath,
     bytes: &[u8],
     mode: u32,
 ) -> Result<(), CliError> {
-    let loc = resolve_live_location(paths, canonical_path)
+    let loc = resolve_live_location(paths, env_overrides, canonical_path)
         .ok_or_else(|| CliError::validation("resolve live target path failed"))?;
     let root = AppContext::ensure_private_parent_for(&loc.base_dir, &loc.rel_path, fs, "restore")?;
     fs.write_atomic(&root, &loc.rel_path, bytes, mode)?;
@@ -828,11 +836,12 @@ fn restore_symlink_backup<F: SafeFs>(
 
 fn try_create_symlink_with_fs<F: SafeFs>(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     fs: &F,
     canonical_path: &CanonicalRelPath,
     target: &str,
 ) -> Result<SymlinkWriteOutcome, CliError> {
-    let loc = resolve_live_location(paths, canonical_path)
+    let loc = resolve_live_location(paths, env_overrides, canonical_path)
         .ok_or_else(|| CliError::validation("resolve live symlink target path failed"))?;
     validate_relative_symlink_target(&loc.rel_path, target)
         .map_err(|_| CliError::from(FsError::SymlinkRefused))?;
@@ -893,10 +902,11 @@ fn try_create_symlink_with_fs<F: SafeFs>(
 
 fn remove_entry_with_fs<F: SafeFs>(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     fs: &F,
     canonical_path: &CanonicalRelPath,
 ) -> Result<(), CliError> {
-    let Some(loc) = resolve_live_location(paths, canonical_path) else {
+    let Some(loc) = resolve_live_location(paths, env_overrides, canonical_path) else {
         return Ok(());
     };
     if !loc.base_dir.exists() {
@@ -918,18 +928,26 @@ pub(crate) fn apply_targets_with_rollback(
     policy: ApplyPolicy,
 ) -> Result<(usize, Vec<String>), CliError> {
     apply_targets_with_fs(
-        &ctx.paths, store, &ctx.fs, targets, payloads, rollback, policy,
+        &ctx.paths,
+        &ctx.env_overrides,
+        store,
+        &ctx.fs,
+        targets,
+        payloads,
+        rollback,
+        policy,
     )
 }
 
 fn regular_matches_live<F: SafeFs>(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     fs: &F,
     canonical_path: &CanonicalRelPath,
     expected_bytes: &[u8],
     expected_mode: u32,
 ) -> bool {
-    let Some(loc) = resolve_live_location(paths, canonical_path) else {
+    let Some(loc) = resolve_live_location(paths, env_overrides, canonical_path) else {
         return false;
     };
     if !loc.base_dir.exists() {
@@ -955,11 +973,16 @@ fn regular_matches_live<F: SafeFs>(
 }
 
 #[expect(
+    clippy::too_many_arguments,
+    reason = "explicitly injects env overrides alongside EnvPaths and SafeFs for isolated tests"
+)]
+#[expect(
     clippy::too_many_lines,
     reason = "apply loop enforces symlink policy, OS fallbacks, and reverse-order rollback"
 )]
 pub(crate) fn apply_targets_with_fs<F: SafeFs>(
     paths: &EnvPaths,
+    env_overrides: &[(String, String)],
     store: &FlatCasStore,
     fs: &F,
     targets: &[RestoreTarget],
@@ -967,7 +990,7 @@ pub(crate) fn apply_targets_with_fs<F: SafeFs>(
     rollback: &[RollbackEntry],
     policy: ApplyPolicy,
 ) -> Result<(usize, Vec<String>), CliError> {
-    let batch_regular = build_batch_regular_map(paths, targets);
+    let batch_regular = build_batch_regular_map(paths, env_overrides, targets);
     let mut touched = Vec::with_capacity(targets.len());
     let mut applied_count = 0usize;
     let mut warnings = Vec::new();
@@ -975,14 +998,15 @@ pub(crate) fn apply_targets_with_fs<F: SafeFs>(
         let res = match &target.kind {
             EntryKind::Regular => {
                 let bytes = payload.as_deref().map_or(&[][..], Vec::as_slice);
-                if regular_matches_live(paths, fs, &target.path, bytes, target.mode) {
+                if regular_matches_live(paths, env_overrides, fs, &target.path, bytes, target.mode)
+                {
                     continue;
                 }
-                write_regular_with_fs(paths, fs, &target.path, bytes, target.mode)
+                write_regular_with_fs(paths, env_overrides, fs, &target.path, bytes, target.mode)
             }
             EntryKind::Symlink { target: link } => {
                 // Unconditional security invariant: reject non-relative or escaping symlink targets under every policy.
-                if !is_safe_symlink_target(paths, &target.path, link) {
+                if !is_safe_symlink_target(paths, env_overrides, &target.path, link) {
                     warnings.push(format!(
                         "skipped symlink '{}' with non-relative or root-escaping target (existing entry preserved)",
                         target.path.as_str()
@@ -999,6 +1023,7 @@ pub(crate) fn apply_targets_with_fs<F: SafeFs>(
                     }
                     SymlinkPolicy::CopyContent => match resolve_copy_source(
                         paths,
+                        env_overrides,
                         fs,
                         &target.path,
                         link,
@@ -1007,8 +1032,14 @@ pub(crate) fn apply_targets_with_fs<F: SafeFs>(
                         policy.include_credentials,
                     ) {
                         CopySourceResult::Found { bytes, mode } => {
-                            let write_res =
-                                write_regular_with_fs(paths, fs, &target.path, &bytes, mode);
+                            let write_res = write_regular_with_fs(
+                                paths,
+                                env_overrides,
+                                fs,
+                                &target.path,
+                                &bytes,
+                                mode,
+                            );
                             if write_res.is_ok() {
                                 warnings.push(format!(
                                     "materialized symlink '{}' as regular file copy (symlink_policy=copy-content)",
@@ -1023,7 +1054,13 @@ pub(crate) fn apply_targets_with_fs<F: SafeFs>(
                         }
                     },
                     SymlinkPolicy::PreserveRelative => {
-                        match try_create_symlink_with_fs(paths, fs, &target.path, link) {
+                        match try_create_symlink_with_fs(
+                            paths,
+                            env_overrides,
+                            fs,
+                            &target.path,
+                            link,
+                        ) {
                             Ok(SymlinkWriteOutcome::Created) => Ok(()),
                             Ok(SymlinkWriteOutcome::Unsupported) => {
                                 warnings.push(format!(
@@ -1036,10 +1073,17 @@ pub(crate) fn apply_targets_with_fs<F: SafeFs>(
                         }
                     }
                     SymlinkPolicy::PlatformDefault => {
-                        match try_create_symlink_with_fs(paths, fs, &target.path, link) {
+                        match try_create_symlink_with_fs(
+                            paths,
+                            env_overrides,
+                            fs,
+                            &target.path,
+                            link,
+                        ) {
                             Ok(SymlinkWriteOutcome::Created) => Ok(()),
                             Ok(SymlinkWriteOutcome::Unsupported) => match resolve_copy_source(
                                 paths,
+                                env_overrides,
                                 fs,
                                 &target.path,
                                 link,
@@ -1050,6 +1094,7 @@ pub(crate) fn apply_targets_with_fs<F: SafeFs>(
                                 CopySourceResult::Found { bytes, mode } => {
                                     let write_res = write_regular_with_fs(
                                         paths,
+                                        env_overrides,
                                         fs,
                                         &target.path,
                                         &bytes,
@@ -1080,16 +1125,18 @@ pub(crate) fn apply_targets_with_fs<F: SafeFs>(
             let mut rollback_errors = Vec::new();
             for &prev_idx in touched.iter().rev() {
                 let rb_res = match &rollback[prev_idx] {
-                    RollbackEntry::Remove(path) => remove_entry_with_fs(paths, fs, path),
+                    RollbackEntry::Remove(path) => {
+                        remove_entry_with_fs(paths, env_overrides, fs, path)
+                    }
                     RollbackEntry::Regular { path, digest, mode } => store
                         .get_blob_verified(fs, digest)
                         .map_err(CliError::from)
                         .and_then(|raw| {
                             let raw = Zeroizing::new(raw);
-                            write_regular_with_fs(paths, fs, path, &raw, *mode)
+                            write_regular_with_fs(paths, env_overrides, fs, path, &raw, *mode)
                         }),
                     RollbackEntry::Symlink { path, target: link } => {
-                        match try_create_symlink_with_fs(paths, fs, path, link) {
+                        match try_create_symlink_with_fs(paths, env_overrides, fs, path, link) {
                             Ok(SymlinkWriteOutcome::Created) => Ok(()),
                             Ok(SymlinkWriteOutcome::Unsupported) => {
                                 Err(CliError::from(FsError::Unsupported))

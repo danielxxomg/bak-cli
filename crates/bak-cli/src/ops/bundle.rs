@@ -578,7 +578,7 @@ pub(crate) fn use_case_import(
             .entries
             .into_iter()
             .filter(|staged| {
-                agent_for_canonical_path(&ctx.paths, &staged.entry.path)
+                agent_for_canonical_path(&ctx.paths, &ctx.env_overrides, &staged.entry.path)
                     .is_some_and(|agent| slugs.iter().any(|s| s == agent))
             })
             .collect::<Vec<_>>()
@@ -613,7 +613,7 @@ pub(crate) fn use_case_import(
                 foreign_path_hits.saturating_add(count_foreign_home_refs(raw, ctx.paths.platform));
         }
         if let EntryKind::Symlink { ref target } = staged.entry.meta.kind {
-            if !is_safe_symlink_target(&ctx.paths, &staged.entry.path, target) {
+            if !is_safe_symlink_target(&ctx.paths, &ctx.env_overrides, &staged.entry.path, target) {
                 symlink_warnings.push(format!(
                     "symlink '{}' has non-relative or root-escaping target and will be skipped (existing entry preserved)",
                     staged.entry.path.as_str()
@@ -642,7 +642,11 @@ pub(crate) fn use_case_import(
             path: staged.entry.path.as_str().to_owned(),
             action: restore_action_to_wire(action),
             is_credential,
-            mapped_target: Some(placeholder_target_for_path(&ctx.paths, &staged.entry.path)),
+            mapped_target: Some(placeholder_target_for_path(
+                &ctx.paths,
+                &ctx.env_overrides,
+                &staged.entry.path,
+            )),
         });
         live_states.push((staged.entry.path.clone(), state));
     }
