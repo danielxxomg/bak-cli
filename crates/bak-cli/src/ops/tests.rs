@@ -875,6 +875,7 @@ fn run_import_should_report_applied_count_and_skipped_symlink_warnings() {
             path: bundle_path.clone(),
             identity: Some(id_path.clone()),
             passphrase_stdin: false,
+            passphrase_prompt: false,
             include_credentials: false,
             dry_run: true,
             confirm_token: None,
@@ -892,6 +893,7 @@ fn run_import_should_report_applied_count_and_skipped_symlink_warnings() {
             path: bundle_path,
             identity: Some(id_path),
             passphrase_stdin: false,
+            passphrase_prompt: false,
             include_credentials: false,
             dry_run: false,
             confirm_token: Some(token),
@@ -929,6 +931,7 @@ fn export_to_dir_should_refuse_overwrite_at_same_timestamp() {
         to: Some(sync_dir.clone()),
         recipient: Some(recipient),
         passphrase_stdin: false,
+        passphrase_prompt: false,
         plain_dir: false,
         include_credentials: false,
         confirm_credentials: false,
@@ -1024,6 +1027,7 @@ fn import_should_filter_by_agent_and_preview_cross_os_remap() {
             path: cross_path.clone(),
             identity: Some(id_path.clone()),
             passphrase_stdin: false,
+            passphrase_prompt: false,
             include_credentials: false,
             dry_run: true,
             confirm_token: None,
@@ -1068,6 +1072,7 @@ fn import_should_filter_by_agent_and_preview_cross_os_remap() {
             path: cross_path,
             identity: Some(id_path),
             passphrase_stdin: false,
+            passphrase_prompt: false,
             include_credentials: false,
             dry_run: false,
             confirm_token: Some(token),
@@ -1114,6 +1119,7 @@ fn import_should_reject_unknown_agent_and_accept_legacy_header() {
             path: legacy_path.clone(),
             identity: Some(id_path.clone()),
             passphrase_stdin: false,
+            passphrase_prompt: false,
             include_credentials: false,
             dry_run: true,
             confirm_token: None,
@@ -1131,6 +1137,7 @@ fn import_should_reject_unknown_agent_and_accept_legacy_header() {
             path: legacy_path,
             identity: Some(id_path),
             passphrase_stdin: false,
+            passphrase_prompt: false,
             include_credentials: false,
             dry_run: true,
             confirm_token: None,
@@ -1181,6 +1188,7 @@ fn import_should_handle_overrides_empty_filter_and_invalid_source_platform() {
             path: bundle_path.clone(),
             identity: Some(id_path.clone()),
             passphrase_stdin: false,
+            passphrase_prompt: false,
             include_credentials: false,
             dry_run: true,
             confirm_token: None,
@@ -1200,6 +1208,7 @@ fn import_should_handle_overrides_empty_filter_and_invalid_source_platform() {
             path: bundle_path.clone(),
             identity: Some(id_path.clone()),
             passphrase_stdin: false,
+            passphrase_prompt: false,
             include_credentials: false,
             dry_run: true,
             confirm_token: None,
@@ -1230,6 +1239,7 @@ fn import_should_handle_overrides_empty_filter_and_invalid_source_platform() {
             path: bundle_path,
             identity: Some(id_path),
             passphrase_stdin: false,
+            passphrase_prompt: false,
             include_credentials: false,
             dry_run: true,
             confirm_token: None,
@@ -1263,6 +1273,7 @@ fn import_should_reject_unsupported_source_platform() {
             path: bad_plat_path,
             identity: Some(id_path),
             passphrase_stdin: false,
+            passphrase_prompt: false,
             include_credentials: false,
             dry_run: true,
             confirm_token: None,
@@ -1273,4 +1284,99 @@ fn import_should_reject_unsupported_source_platform() {
     )
     .unwrap_err();
     assert!(plat_err.message.contains("source_platform"));
+}
+
+#[test]
+fn export_and_import_should_reject_conflicting_passphrase_prompt_modes() {
+    let temp = TempDir::new().unwrap();
+    let ctx = test_ctx(&temp);
+    let cipher = AgeCipher::new();
+    let out_path = temp.path().join("bundle.age");
+
+    for input in [
+        ExportInput {
+            out: Some(out_path.clone()),
+            to: None,
+            recipient: None,
+            passphrase_stdin: true,
+            passphrase_prompt: true,
+            plain_dir: false,
+            include_credentials: false,
+            confirm_credentials: false,
+            dry_run: false,
+        },
+        ExportInput {
+            out: Some(out_path.clone()),
+            to: None,
+            recipient: Some("age1pq1placeholder".to_owned()),
+            passphrase_stdin: false,
+            passphrase_prompt: true,
+            plain_dir: false,
+            include_credentials: false,
+            confirm_credentials: false,
+            dry_run: false,
+        },
+        ExportInput {
+            out: Some(out_path.clone()),
+            to: None,
+            recipient: None,
+            passphrase_stdin: false,
+            passphrase_prompt: true,
+            plain_dir: true,
+            include_credentials: false,
+            confirm_credentials: false,
+            dry_run: false,
+        },
+    ] {
+        let err = use_case_export(&ctx, &input, &cipher, 1_766_664_010).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationError);
+        assert!(!out_path.exists());
+    }
+
+    for imp in [
+        ImportInput {
+            path: out_path.clone(),
+            identity: None,
+            passphrase_stdin: true,
+            passphrase_prompt: true,
+            include_credentials: false,
+            dry_run: true,
+            confirm_token: None,
+            agents: Vec::new(),
+        },
+        ImportInput {
+            path: out_path,
+            identity: Some(temp.path().join("id.txt")),
+            passphrase_stdin: false,
+            passphrase_prompt: true,
+            include_credentials: false,
+            dry_run: true,
+            confirm_token: None,
+            agents: Vec::new(),
+        },
+    ] {
+        let err = use_case_import(&ctx, &imp, &cipher, || 1_766_664_010).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationError);
+        assert!(err.message.contains("specify only one"));
+    }
+}
+
+#[test]
+fn tty_error_conversion_should_map_variants_to_canonical_codes() {
+    let not_tty = crate::wire::CliError::from(bak_os::TtyError::NotATerminal);
+    assert_eq!(not_tty.code, ErrorCode::ValidationError);
+    assert!(
+        not_tty
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("--passphrase-stdin"))
+    );
+
+    let mismatch = crate::wire::CliError::from(bak_os::TtyError::Mismatch);
+    assert_eq!(mismatch.code, ErrorCode::ValidationError);
+
+    let io_err = crate::wire::CliError::from(bak_os::TtyError::Io {
+        context: "test".to_owned(),
+    });
+    assert_eq!(io_err.code, ErrorCode::IoError);
 }

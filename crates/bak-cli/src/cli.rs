@@ -196,11 +196,14 @@ pub(crate) struct ExportArgs {
     #[arg(long, conflicts_with_all = ["out", "plain_dir"])]
     pub(crate) to: Option<PathBuf>,
     /// Hybrid post-quantum `age` public recipient (`age1pq1...`).
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["passphrase_stdin", "passphrase_prompt"])]
     pub(crate) recipient: Option<String>,
     /// Read encryption passphrase from stdin (never passed on argv).
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["recipient", "passphrase_prompt"])]
     pub(crate) passphrase_stdin: bool,
+    /// Prompt interactively for the encryption passphrase without echo (twice to confirm).
+    #[arg(long, conflicts_with_all = ["recipient", "passphrase_stdin", "plain_dir"])]
+    pub(crate) passphrase_prompt: bool,
     /// Export unencrypted files into a directory (allowed only when credentials are OFF and scan finds zero secrets).
     #[arg(long)]
     pub(crate) plain_dir: bool,
@@ -228,11 +231,14 @@ pub(crate) struct ImportArgs {
     /// Path to the `age`-encrypted `bak` bundle file.
     pub(crate) path: PathBuf,
     /// Path to an `age` private identity file.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["passphrase_stdin", "passphrase_prompt"])]
     pub(crate) identity: Option<PathBuf>,
     /// Read decryption passphrase from stdin (never passed on argv).
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["identity", "passphrase_prompt"])]
     pub(crate) passphrase_stdin: bool,
+    /// Prompt interactively for the decryption passphrase without echo.
+    #[arg(long, conflicts_with_all = ["identity", "passphrase_stdin"])]
+    pub(crate) passphrase_prompt: bool,
     /// Explicitly allow importing credential-flagged entries from the bundle.
     #[arg(long)]
     pub(crate) include_credentials: bool,

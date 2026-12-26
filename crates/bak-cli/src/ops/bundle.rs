@@ -49,6 +49,8 @@ pub(crate) struct ExportInput {
     pub(crate) recipient: Option<String>,
     /// Read passphrase from stdin when `true`.
     pub(crate) passphrase_stdin: bool,
+    /// Prompt interactively for passphrase without echo (twice to confirm) when `true`.
+    pub(crate) passphrase_prompt: bool,
     /// Unencrypted directory export flag (clean non-credential stores only).
     pub(crate) plain_dir: bool,
     /// Explicit credential opt-in flag.
@@ -60,6 +62,10 @@ pub(crate) struct ExportInput {
 }
 
 /// Delivery-agnostic input for `bak import`.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "plain DTO mirrors import policy flags without clap coupling"
+)]
 #[derive(Debug, Clone)]
 pub(crate) struct ImportInput {
     /// Encrypted bundle file path.
@@ -68,6 +74,8 @@ pub(crate) struct ImportInput {
     pub(crate) identity: Option<PathBuf>,
     /// Read decryption passphrase from stdin when `true`.
     pub(crate) passphrase_stdin: bool,
+    /// Prompt interactively for decryption passphrase without echo when `true`.
+    pub(crate) passphrase_prompt: bool,
     /// Allow importing credential-flagged entries.
     pub(crate) include_credentials: bool,
     /// Preview-only mode.
@@ -99,10 +107,16 @@ pub(crate) fn use_case_export(
 
     let scanner = LightweightScanner::new();
     let include_creds = input.include_credentials && input.confirm_credentials;
+    // Prompt (and fail on non-TTY / empty / mismatch) before creating store dirs or snapshots.
+    let early_spec = if !input.plain_dir && input.passphrase_prompt {
+        Some(read_encryption_spec(input)?)
+    } else {
+        None
+    };
 
     if input.dry_run {
         let prepared = prepare_export_dry_run(ctx, &config, now_unix, &scanner)?;
-        return finish_export_dry_run(input, &prepared, include_creds, now_unix);
+        return finish_export_dry_run(input, &prepared, include_creds, now_unix, early_spec);
     }
 
     let store = ctx.ensure_store()?;
@@ -174,7 +188,10 @@ pub(crate) fn use_case_export(
         }));
     }
 
-    let spec = read_encryption_spec(input)?;
+    let spec = match early_spec {
+        Some(spec) => spec,
+        None => read_encryption_spec(input)?,
+    };
     let sealed = seal_export_plan(&prepared, spec, include_creds, input)?;
     let (out_root, out_rel, to_filename) =
         resolve_export_destination(&ctx.fs, input, &prepared.snapshot_id, now_unix)?;
@@ -550,6 +567,7 @@ fn finish_export_dry_run(
     prepared: &PreparedExport,
     include_creds: bool,
     now_unix: i64,
+    early_spec: Option<EncryptionSpec>,
 ) -> Result<UseCaseOutput<ExportOutcome>, CliError> {
     if input.plain_dir {
         let proof = CleanScanProof::from_zero_hits(prepared.scan_hit_count)
@@ -575,7 +593,10 @@ fn finish_export_dry_run(
         }));
     }
 
-    let spec = read_encryption_spec(input)?;
+    let spec = match early_spec {
+        Some(spec) => spec,
+        None => read_encryption_spec(input)?,
+    };
     let sealed_meta = seal_export_plan(prepared, spec, include_creds, input)?.into_sealed_payload();
 
     let (bundle_filename, checksum_file_written) = if input.to.is_some() {
@@ -985,37 +1006,43 @@ fn validate_export_policy(config: &AppConfig, args: &ExportInput) -> Result<(), 
         if config.include_credentials {
             return Err(CliError::encryption_required(
                 "export plain dir: forbidden while include_credentials is enabled in config",
-                Some("export encrypted with --recipient or --passphrase-stdin, or disable include_credentials".to_owned()),
+                Some("export encrypted with --recipient, --passphrase-stdin, or --passphrase-prompt, or disable include_credentials".to_owned()),
             ));
         }
         if args.include_credentials || args.confirm_credentials {
             return Err(CliError::encryption_required(
                 "export plain dir: credentials require age encryption",
                 Some(
-                    "replace --plain-dir with --recipient <age1pq1...> or --passphrase-stdin"
+                    "replace --plain-dir with --recipient <age1pq1...>, --passphrase-stdin, or --passphrase-prompt"
                         .to_owned(),
                 ),
             ));
         }
-        if args.recipient.is_some() || args.passphrase_stdin {
+        if args.recipient.is_some() || args.passphrase_stdin || args.passphrase_prompt {
             return Err(CliError::validation_with_hint(
                 "export: --plain-dir cannot be combined with encryption flags",
-                "remove --plain-dir to encrypt, or remove --recipient/--passphrase-stdin for a clean plain-dir export",
+                "remove --plain-dir to encrypt, or remove encryption flags for a clean plain-dir export",
             ));
         }
         return Ok(());
     }
 
-    if args.recipient.is_some() && args.passphrase_stdin {
+    let enc_modes = usize::from(args.recipient.is_some())
+        + usize::from(args.passphrase_stdin)
+        + usize::from(args.passphrase_prompt);
+    if enc_modes > 1 {
         return Err(CliError::validation_with_hint(
-            "export: specify only one of --recipient or --passphrase-stdin",
-            "pass either --recipient <age1pq1...> or --passphrase-stdin, not both",
+            "export: specify only one of --recipient, --passphrase-stdin, or --passphrase-prompt",
+            "pass exactly one encryption flag",
         ));
     }
-    if args.recipient.is_none() && !args.passphrase_stdin {
+    if enc_modes == 0 {
         return Err(CliError::encryption_required(
             "export: age encryption is required unless --plain-dir is used on a clean store",
-            Some("pass --recipient <age1pq1...> or --passphrase-stdin".to_owned()),
+            Some(
+                "pass --recipient <age1pq1...>, --passphrase-stdin, or --passphrase-prompt"
+                    .to_owned(),
+            ),
         ));
     }
     if args.include_credentials != args.confirm_credentials {
@@ -1037,21 +1064,32 @@ fn read_encryption_spec(args: &ExportInput) -> Result<EncryptionSpec, CliError> 
     if let Some(ref recipient) = args.recipient {
         return Ok(EncryptionSpec::Recipient(recipient.trim().to_owned()));
     }
+    if args.passphrase_prompt {
+        let mut pass = bak_os::confirm_passphrase("Enter passphrase: ", "Confirm passphrase: ")?;
+        return Ok(EncryptionSpec::Passphrase(SecretBytes::new(
+            std::mem::take(&mut *pass),
+        )));
+    }
     if args.passphrase_stdin {
         let pass = read_passphrase_stdin()?;
         return Ok(EncryptionSpec::Passphrase(pass));
     }
     Err(CliError::encryption_required(
         "export: missing encryption method",
-        Some("pass --recipient <age1pq1...> or --passphrase-stdin".to_owned()),
+        Some(
+            "pass --recipient <age1pq1...>, --passphrase-stdin, or --passphrase-prompt".to_owned(),
+        ),
     ))
 }
 
 fn read_decryption_spec(args: &ImportInput) -> Result<DecryptionSpec, CliError> {
-    if args.identity.is_some() && args.passphrase_stdin {
+    let auth_modes = usize::from(args.identity.is_some())
+        + usize::from(args.passphrase_stdin)
+        + usize::from(args.passphrase_prompt);
+    if auth_modes > 1 {
         return Err(CliError::validation_with_hint(
-            "import: specify only one of --identity or --passphrase-stdin",
-            "pass either --identity <file> or --passphrase-stdin, not both",
+            "import: specify only one of --identity, --passphrase-stdin, or --passphrase-prompt",
+            "pass exactly one decryption flag",
         ));
     }
     if let Some(ref identity_path) = args.identity {
@@ -1059,13 +1097,19 @@ fn read_decryption_spec(args: &ImportInput) -> Result<DecryptionSpec, CliError> 
         let bytes = ctx_read_secret_file(&root, &rel)?;
         return Ok(DecryptionSpec::Identity(bytes));
     }
+    if args.passphrase_prompt {
+        let mut pass = bak_os::prompt_passphrase("Enter passphrase: ")?;
+        return Ok(DecryptionSpec::Passphrase(SecretBytes::new(
+            std::mem::take(&mut *pass),
+        )));
+    }
     if args.passphrase_stdin {
         let pass = read_passphrase_stdin()?;
         return Ok(DecryptionSpec::Passphrase(pass));
     }
     Err(CliError::validation_with_hint(
-        "import: specify --identity <file> or --passphrase-stdin",
-        "pass --identity <age-secret-key-file> or --passphrase-stdin to decrypt the bundle",
+        "import: specify --identity <file>, --passphrase-stdin, or --passphrase-prompt",
+        "pass --identity <age-secret-key-file>, --passphrase-stdin, or --passphrase-prompt to decrypt the bundle",
     ))
 }
 

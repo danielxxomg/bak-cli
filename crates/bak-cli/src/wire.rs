@@ -368,6 +368,23 @@ impl From<bak_core::FsError> for CliError {
     }
 }
 
+impl From<bak_os::TtyError> for CliError {
+    fn from(err: bak_os::TtyError) -> Self {
+        match err {
+            bak_os::TtyError::NotATerminal => Self::validation_with_hint(
+                err.to_string(),
+                "use --passphrase-stdin when running without an interactive terminal",
+            ),
+            bak_os::TtyError::EmptyPassphrase
+            | bak_os::TtyError::TooLong { .. }
+            | bak_os::TtyError::Mismatch => Self::validation(err.to_string()),
+            bak_os::TtyError::Io { .. } => {
+                Self::new(ErrorCode::IoError, err.to_string(), false, None)
+            }
+        }
+    }
+}
+
 fn map_fs_error(err: &bak_core::FsError) -> CliError {
     match err {
         bak_core::FsError::WouldBlock => CliError::new(
