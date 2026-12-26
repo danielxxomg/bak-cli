@@ -207,6 +207,7 @@ pub(crate) fn agent_for_path(canonical_path: &CanonicalRelPath) -> Option<&'stat
         (".cursor/", "cursor"),
         (".codeium/windsurf/", "windsurf"),
         (".config/kilo/", "kilocode"),
+        (".kilo/", "kilocode"),
         ("kilo/", "kilocode"),
         (".kiro/", "kiro"),
         (".config/omarchy/", "omarchy"),

@@ -101,10 +101,11 @@ const CODEX_ROOTS: &[HarnessRoot] = &[
     root(OsPlatform::Windows, RootKind::Home, ".codex"),
 ];
 
-// OpenCode uses XDG-style `%USERPROFILE%\.config\opencode` even on Windows.
+// OpenCode uses XDG-style `~/.config/opencode` on macOS and Windows too
+// (see `anomalyco/opencode` `packages/util/src/global-roots.ts`).
 const OPENCODE_ROOTS: &[HarnessRoot] = &[
     root(OsPlatform::Linux, RootKind::Config, "opencode"),
-    root(OsPlatform::MacOs, RootKind::Config, "opencode"),
+    root(OsPlatform::MacOs, RootKind::Home, ".config/opencode"),
     root(OsPlatform::Windows, RootKind::Home, ".config/opencode"),
 ];
 
@@ -136,6 +137,9 @@ const KILOCODE_ROOTS: &[HarnessRoot] = &[
     root(OsPlatform::Linux, RootKind::Config, "kilo"),
     root(OsPlatform::MacOs, RootKind::Config, "kilo"),
     root(OsPlatform::Windows, RootKind::Config, "kilo"),
+    root(OsPlatform::Linux, RootKind::Home, ".kilo"),
+    root(OsPlatform::MacOs, RootKind::Home, ".kilo"),
+    root(OsPlatform::Windows, RootKind::Home, ".kilo"),
     root(
         OsPlatform::Linux,
         RootKind::VsCodeGlobalStorage,
@@ -353,6 +357,7 @@ pub const HARNESS_SPECS: &[HarnessSpec] = &[
             "agents/",
             "rules/",
             "hooks.json",
+            // Deprecated (#15076) and removed (#16115) in openai/codex; kept for unmigrated legacy files.
             "prompts/",
             "skills/",
             "engram-instructions.md",
@@ -490,7 +495,13 @@ pub const HARNESS_SPECS: &[HarnessSpec] = &[
         roots: CURSOR_ROOTS,
         env_overrides: &[],
         authored_includes: &["mcp.json", "cli-config.json", "hooks.json", "skills/"],
-        hard_skips: &["projects/", "cache/", "node_modules/", ".git/"],
+        hard_skips: &[
+            "projects/",
+            "cache/",
+            "node_modules/",
+            ".git/",
+            "/usr/share/omarchy/default/agents/skills/*",
+        ],
         volatile_files: &[],
     },
     HarnessSpec {
@@ -505,7 +516,12 @@ pub const HARNESS_SPECS: &[HarnessSpec] = &[
         id: "kilocode",
         roots: KILOCODE_ROOTS,
         env_overrides: &["XDG_CONFIG_HOME"],
-        authored_includes: &["kilo.jsonc", "kilo.json", "settings/mcp_settings.json"],
+        authored_includes: &[
+            "kilo.jsonc",
+            "kilo.json",
+            "rules/",
+            "settings/mcp_settings.json",
+        ],
         hard_skips: &["log/", "repos/", "node_modules/", ".git/"],
         volatile_files: &[],
     },
@@ -623,6 +639,12 @@ mod tests {
     #[test]
     fn opencode_kilocode_and_bak_should_match_verified_os_roots() {
         let opencode = find_harness("opencode").unwrap();
+        let linux_oc = opencode.roots_for(OsPlatform::Linux).next().unwrap();
+        assert_eq!(linux_oc.kind, RootKind::Config);
+        assert_eq!(linux_oc.rel_path, "opencode");
+        let mac_oc = opencode.roots_for(OsPlatform::MacOs).next().unwrap();
+        assert_eq!(mac_oc.kind, RootKind::Home);
+        assert_eq!(mac_oc.rel_path, ".config/opencode");
         let win_oc = opencode.roots_for(OsPlatform::Windows).next().unwrap();
         assert_eq!(win_oc.kind, RootKind::Home);
         assert_eq!(win_oc.rel_path, ".config/opencode");
@@ -633,6 +655,14 @@ mod tests {
         let win_kilo = kilo.roots_for(OsPlatform::Windows).next().unwrap();
         assert_eq!(win_kilo.kind, RootKind::Config);
         assert_eq!(win_kilo.rel_path, "kilo");
+        for platform in [OsPlatform::Linux, OsPlatform::MacOs, OsPlatform::Windows] {
+            assert!(
+                kilo.roots_for(platform)
+                    .any(|r| r.kind == RootKind::Home && r.rel_path == ".kilo"),
+                "kilocode must include ~/.kilo on {platform:?}"
+            );
+        }
+        assert!(kilo.authored_includes.contains(&"rules/"));
 
         let bak = find_harness("bak").unwrap();
         let linux_bak = bak.roots_for(OsPlatform::Linux).next().unwrap();
@@ -640,7 +670,35 @@ mod tests {
         assert_eq!(linux_bak.rel_path, "bak/v2");
 
         let agents = find_harness("agents").unwrap();
+        assert!(agents.authored_includes.contains(&"skills/"));
         assert!(agents.authored_includes.contains(&".skill-lock.json"));
+        assert!(!agents.authored_includes.contains(&"manifest.json"));
+    }
+
+    #[test]
+    fn phase1_cross_os_guards_should_hold_for_antigravity_codex_and_cursor() {
+        let ag = find_harness("antigravity").unwrap();
+        for platform in [OsPlatform::MacOs, OsPlatform::Windows] {
+            assert!(
+                ag.roots_for(platform).all(|r| r.kind != RootKind::Config),
+                "antigravity must not guess undocumented {platform:?} config secrets roots"
+            );
+        }
+        assert!(
+            ag.roots_for(OsPlatform::Linux)
+                .any(|r| r.kind == RootKind::Config && r.rel_path == "antigravity")
+        );
+
+        let codex = find_harness("codex").unwrap();
+        assert!(codex.authored_includes.contains(&"skills/"));
+        assert!(codex.authored_includes.contains(&"prompts/"));
+
+        let cursor = find_harness("cursor").unwrap();
+        assert!(
+            cursor
+                .hard_skips
+                .contains(&"/usr/share/omarchy/default/agents/skills/*")
+        );
     }
 
     #[test]
