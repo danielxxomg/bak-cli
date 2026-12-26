@@ -2,7 +2,7 @@
 
 Safe, cross-OS (Linux, macOS, Windows) local history, instant undo, and encrypted migration bundles for AI coding agent configurations.
 
-> **Status:** `v2.0.1` patch line on `main` (`v2.0.0` stable GA is GitHub Latest). Legacy Go v1 (`v1.4.1`, `v1.5.0-rc3`) is archived at git tag `archive/v1.5.0-rc3`.
+> **Status:** `v2.1.0` prepared on `main` (`v2.0.1` is GitHub Latest). Legacy Go v1 (`v1.4.1`, `v1.5.0-rc3`) is archived at git tag `archive/v1.5.0-rc3`.
 
 mcp-name: io.github.danielxxomg/bak
 

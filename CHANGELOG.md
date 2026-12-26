@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-26
+
+Feature and hardening release adding Wave 2 onboarding/migration UX, echo-free interactive passphrase prompts, verified cross-OS harness paths, Windows static CRT packaging, embedded SBOMs, Clean Architecture decoupling, and automated supply-chain/DRY/coverage gates.
+
+### Added
+
+- **Silent-data-loss checks in `bak doctor` (`8b8433d`, `c5e0f94`):** read-only bounded `1 MiB` (`OsFs::read_file_bounded`, non-deref) inspection of Claude `cleanupPeriodDays`, comma-joined hook matchers, and executable hook wiring across selected harness override roots without echoing commands or touching credentials.
+- **Non-destructive `bak init` wizard (`afe4f69`, `c5e0f94`):** idempotent onboarding flow; `--dry-run` is always read-only, `--json` and non-TTY invocations stay strictly read-only unless `--yes` is supplied, `ScheduleStatus::Unknown` refuses overwrite, missing stores initialize independently on consent, and `dry_run` accurately reflects whether mutations occurred.
+- **Immutable encrypted `bak export --to <dir>` (`69857c0`, `c5e0f94`):** mandatory `age`-encrypted bundles published atomically via `OsFs::publish_no_clobber` (Unix `linkat` / Windows `hard_link`) with `0600` basename-only `.sha256` sidecars, staging drop-guards, and bundle cleanup on sidecar failure.
+- **Selective `bak import --agent <slug>` & cross-OS remap preview (`e1ee48e`, `c5e0f94`):** repeatable `--agent` filter bound into `PendingTokenRecord.paths`, validated optional `source_platform` (`linux` | `macos` | `windows`) on backward-compatible `BUNDLE_FORMAT_VERSION = 1`, placeholder-only `{{HOME}}`/`{{CONFIG}}`/`{{DATA}}` targets (`None` with redacted warning for external overrides), username-redacted foreign-path warnings, and post-decryption token TTL clock sampling. Dedicated `ImportData`/`ImportFileWire` keep `bak restore`/`undo` JSON exact keys frozen for `wire/v1` clients.
+- **Echo-free `--passphrase-prompt` (`01f0fe1`, `8e14c96`):** added `crates/bak-os/src/tty.rs` with RAII `EchoGuard` (`rustix::termios` safe API on Unix, scoped Win32 console calls on Windows), `stderr` prompts, `Zeroizing<Vec<u8>>` buffers, constant-time confirmation compare, and non-TTY hints pointing to `--passphrase-stdin` (zero new external crates; `export` prompts before creating store/snapshot).
+- **Complete `wire/v1` schemas (`905dec2`, `c5e0f94`):** added `config`, `export`, `hook`, `import`, `init`, and `schedule` Draft 2020-12 schemas and added `"init"` to `envelope.schema.json`.
+- **CI audit, DRY, coverage & release hardening (`b48c00f`, `0f5b505`, `7917c6c`):** added `security-audit` (`cargo-deny`, `cargo-audit`, `cargo-machete`, `zizmor`, `actionlint`, `gitleaks` with 88 commit-pinned synthetic/public fingerprints in `.gitleaksignore`, and SRI-verified `jscpd-linux-x64-gnu-5.4.4`), per-crate `llvm-cov` floors (`workspace >= 80%`, `bak-core >= 95%`, `bak-cas >= 85%`, `bak-os >= 80%`), `cargo-auditable@0.7.8` SBOM builds in `release.yml`, and a stdlib PE32+ import-table check rejecting dynamic `vcruntime*.dll` imports.
+
+### Fixed
+
+- **Windows static CRT for standalone portable zips (`7917c6c`):** enabled `-C target-feature=+crt-static` for both `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` in `.cargo/config.toml`, fixing WinGet `microsoft/winget-pkgs#518245` (`0xC0000135` / `STATUS_DLL_NOT_FOUND` on `VCRUNTIME140.dll` before `main()`).
+- **Accurate `restored_count` (`f8d504b`):** skipped unchanged regular files during restore/undo (checking kind, size, Unix mode, and exact bytes) so `restored_count` reflects actual writes and rollback touches only modified entries.
+- **Verified cross-OS harness paths (`070fed0`, `675747f`):** updated macOS `opencode` root to `~/.config/opencode` (with legacy `opencode/` prefix matching), added `~/.kilo` `rules/` split for Kilo Code with `is_allowed_live_copy_source` confinement, added `/usr/share/omarchy/default/agents/skills/*` to Cursor hard skips, and documented upstream Codex `prompts/` and Antigravity/Agents findings.
+- **Test env-override isolation (`a46d024`):** exported `HARNESS_OVERRIDE_ENV_VARS` from `bak-os`, captured overrides once in `AppContext::from_process()`, and eliminated `resolve_harness_roots_from_process` leaks in `bak-cli`.
+- **Subprocess coverage collection (`0f5b505`):** preserved `LLVM_PROFILE_FILE` across `env_clear()` in `tests/cli_e2e.rs`.
+
+### Changed
+
+- **Clean Architecture & DRY refactors (`debd6ca`, `ff53fa9`, `70d84fc`, `99df4a5`):** split `ops.rs` (4,911 lines) into 8 focused modules under `crates/bak-cli/src/ops/` returning plain `*Outcome` DTOs with `ops/wire_map.rs` handling all CLI wire conversions, shared `collect_restore_entries` between restore preview and apply, and deduplicated `bak-cas`/`bak-os` helpers.
+- **Expanded unit tests (`9508a39`, `907d180`, `ccbb4b5`):** added isolated tests across `format.rs`, `mcp_adapter.rs`, `bak-core`, `bak-cas/src/diff.rs`, and `bak-os/src/scheduler.rs` (`workspace 82.75%`, `bak-core 95.63%`, `bak-cas 85.73%`, `bak-os 82.98%`).
+- **Release metadata:** bumped workspace version, internal crate path dependencies, `server.json`, and `Cargo.lock` (workspace crates only) to `2.1.0` without upgrading external dependencies.
+
 ## [2.0.1] - 2026-12-25
 
 Patch release addressing WinGet validation, scheduler heartbeat reporting, CAS durability verification, snapshot performance, and packaging/docs alignment.
