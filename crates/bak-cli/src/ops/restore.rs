@@ -146,46 +146,51 @@ pub(crate) fn use_case_undo(
     )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "restore preview verifies blobs, checks policy, and persists preview token"
-)]
-fn preview_snapshot_restore(
+struct CollectedRestoreEntries {
+    targets: Vec<RestoreTarget>,
+    files: Vec<RestoreFileOutcome>,
+    live_states: Vec<(CanonicalRelPath, LiveState)>,
+    live_fp_items: Vec<(CaseFoldKey, EntryKind, Option<BlobDigest>)>,
+    skipped_credential_count: u64,
+    warnings: Vec<String>,
+}
+
+fn collect_restore_entries(
     ctx: &AppContext,
     store: &FlatCasStore,
     config: &AppConfig,
-    command_kind: &'static str,
-    target_id: &SnapshotId,
-    path_filter: Option<&[CanonicalRelPath]>,
-    now_unix: i64,
-) -> Result<UseCaseOutput<RestoreOutcome>, CliError> {
-    let manifest = store.get_manifest(&ctx.fs, target_id)?;
-    let filter_keys: Option<BTreeSet<CaseFoldKey>> =
-        path_filter.map(|paths| paths.iter().map(CanonicalRelPath::case_fold_key).collect());
+    entries: &[bak_cas::StoredManifestEntry],
+    filter_keys: Option<&BTreeSet<CaseFoldKey>>,
+    is_preview: bool,
+) -> Result<CollectedRestoreEntries, CliError> {
+    let mut out = CollectedRestoreEntries {
+        targets: Vec::new(),
+        files: Vec::new(),
+        live_states: Vec::new(),
+        live_fp_items: Vec::new(),
+        skipped_credential_count: 0,
+        warnings: Vec::new(),
+    };
 
-    let mut targets = Vec::new();
-    let mut files = Vec::new();
-    let mut live_fp_items = Vec::new();
-    let mut skipped_credential_count = 0u64;
-    let mut warnings = Vec::new();
-
-    for entry in &manifest.entries {
-        if let Some(ref keys) = filter_keys
+    for entry in entries {
+        if let Some(keys) = filter_keys
             && !keys.contains(&entry.path.case_fold_key())
         {
             continue;
         }
         match bak_core::should_skip_snapshot(&entry.path, config.include_credentials) {
             bak_core::SkipDecision::SkipAlwaysExcluded { .. } => {
-                warnings.push(format!(
-                    "skipped always-excluded entry {}",
-                    entry.path.as_str()
-                ));
+                if is_preview {
+                    out.warnings.push(format!(
+                        "skipped always-excluded entry {}",
+                        entry.path.as_str()
+                    ));
+                }
                 continue;
             }
             bak_core::SkipDecision::SkipCredential { .. } => {
-                skipped_credential_count += 1;
-                files.push(RestoreFileOutcome {
+                out.skipped_credential_count += 1;
+                out.files.push(RestoreFileOutcome {
                     path: entry.path.as_str().to_owned(),
                     action: RestoreActionOutcome::SkipCredential,
                     is_credential: true,
@@ -195,7 +200,7 @@ fn preview_snapshot_restore(
             bak_core::SkipDecision::Include => {}
         }
 
-        if entry.kind == bak_cas::StoredEntryKind::Regular {
+        if is_preview && entry.kind == bak_cas::StoredEntryKind::Regular {
             let digest = entry.digest.ok_or_else(|| {
                 CliError::new(
                     ErrorCode::CasCorrupt,
@@ -209,34 +214,69 @@ fn preview_snapshot_restore(
 
         let state = read_live_state(ctx, &entry.path)?;
         let kind = entry.to_entry_kind();
-        if let EntryKind::Symlink { ref target } = kind {
+        if is_preview && let EntryKind::Symlink { ref target } = kind {
             if !is_safe_symlink_target(&ctx.paths, &ctx.env_overrides, &entry.path, target) {
-                warnings.push(format!(
+                out.warnings.push(format!(
                     "symlink '{}' has non-relative or root-escaping target and will be skipped (existing entry preserved)",
                     entry.path.as_str()
                 ));
             } else if config.symlink_policy == SymlinkPolicy::Skip {
-                warnings.push(format!(
+                out.warnings.push(format!(
                     "symlink '{}' will be skipped (symlink_policy=skip; existing entry preserved)",
                     entry.path.as_str()
                 ));
             }
         }
         let action = classify_restore_action(&kind, entry.digest, &state);
-        live_fp_items.push(live_state_fp_item(&entry.path, &state));
+        out.live_fp_items
+            .push(live_state_fp_item(&entry.path, &state));
         let is_credential = !matches!(classify_path(&entry.path, &[]), SensitivityClass::Clean);
-        files.push(RestoreFileOutcome {
+        out.files.push(RestoreFileOutcome {
             path: entry.path.as_str().to_owned(),
             action,
             is_credential,
         });
-        targets.push(RestoreTarget {
+        if !is_preview {
+            out.live_states.push((entry.path.clone(), state));
+        }
+        out.targets.push(RestoreTarget {
             path: entry.path.clone(),
             kind,
             digest: entry.digest,
             mode: entry.mode,
         });
     }
+
+    Ok(out)
+}
+
+fn preview_snapshot_restore(
+    ctx: &AppContext,
+    store: &FlatCasStore,
+    config: &AppConfig,
+    command_kind: &'static str,
+    target_id: &SnapshotId,
+    path_filter: Option<&[CanonicalRelPath]>,
+    now_unix: i64,
+) -> Result<UseCaseOutput<RestoreOutcome>, CliError> {
+    let manifest = store.get_manifest(&ctx.fs, target_id)?;
+    let filter_keys: Option<BTreeSet<CaseFoldKey>> =
+        path_filter.map(|paths| paths.iter().map(CanonicalRelPath::case_fold_key).collect());
+    let CollectedRestoreEntries {
+        targets,
+        files,
+        live_fp_items,
+        skipped_credential_count,
+        mut warnings,
+        ..
+    } = collect_restore_entries(
+        ctx,
+        store,
+        config,
+        &manifest.entries,
+        filter_keys.as_ref(),
+        true,
+    )?;
 
     if skipped_credential_count > 0 {
         warnings.push(format!(
@@ -342,50 +382,21 @@ fn apply_snapshot_restore(
     };
 
     let manifest = store.get_manifest(&ctx.fs, target_id)?;
-    let mut targets = Vec::new();
-    let mut files = Vec::new();
-    let mut live_states = Vec::new();
-    let mut live_fp_items = Vec::new();
-    let mut skipped_credential_count = 0u64;
-    let mut warnings = Vec::new();
-
-    for entry in &manifest.entries {
-        if let Some(ref keys) = filter_keys
-            && !keys.contains(&entry.path.case_fold_key())
-        {
-            continue;
-        }
-        match bak_core::should_skip_snapshot(&entry.path, config.include_credentials) {
-            bak_core::SkipDecision::SkipAlwaysExcluded { .. } => continue,
-            bak_core::SkipDecision::SkipCredential { .. } => {
-                skipped_credential_count += 1;
-                files.push(RestoreFileOutcome {
-                    path: entry.path.as_str().to_owned(),
-                    action: RestoreActionOutcome::SkipCredential,
-                    is_credential: true,
-                });
-                continue;
-            }
-            bak_core::SkipDecision::Include => {}
-        }
-        let state = read_live_state(ctx, &entry.path)?;
-        let kind = entry.to_entry_kind();
-        let action = classify_restore_action(&kind, entry.digest, &state);
-        live_fp_items.push(live_state_fp_item(&entry.path, &state));
-        let is_credential = !matches!(classify_path(&entry.path, &[]), SensitivityClass::Clean);
-        files.push(RestoreFileOutcome {
-            path: entry.path.as_str().to_owned(),
-            action,
-            is_credential,
-        });
-        live_states.push((entry.path.clone(), state));
-        targets.push(RestoreTarget {
-            path: entry.path.clone(),
-            kind,
-            digest: entry.digest,
-            mode: entry.mode,
-        });
-    }
+    let CollectedRestoreEntries {
+        targets,
+        files,
+        live_states,
+        live_fp_items,
+        skipped_credential_count,
+        mut warnings,
+    } = collect_restore_entries(
+        ctx,
+        store,
+        config,
+        &manifest.entries,
+        filter_keys.as_ref(),
+        false,
+    )?;
 
     let stored_fp = parse_digest_hex(&record.live_fingerprint_hex)?;
     let current_fp = compute_live_fingerprint(&live_fp_items);
