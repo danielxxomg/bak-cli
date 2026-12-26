@@ -250,7 +250,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             finish(
                 "import",
                 args.json,
-                ops::use_case_import(&ctx, &input, &cipher, now_unix),
+                ops::use_case_import(&ctx, &input, &cipher, AppContext::now_unix),
                 |out, data| format::write_import(out, data),
             )
         }

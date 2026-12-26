@@ -11,7 +11,7 @@ use bak_core::{ProfileSlug, ScheduleInterval, ScheduleStatus, Scheduler};
 
 use crate::app::{AppContext, SchedulerMeta};
 use crate::ops::{HookAgent, build_hook_snippet};
-use crate::wire::{CliError, CommandOutput, HookSnippetWire, InitData};
+use crate::wire::{CliError, CommandOutput, ErrorCode, HookSnippetWire, InitData};
 
 const MCP_SNIPPET: &str = r#"{"mcpServers":{"bak":{"command":"bak","args":["mcp"]}}}"#;
 
@@ -66,6 +66,7 @@ pub(crate) fn run_init<S: Scheduler>(
     let hook_snippets = collect_hook_snippets(&detected_agents);
     let sched_status = scheduler.status(&slug).unwrap_or(ScheduleStatus::Unknown);
     let already_installed = matches!(sched_status, ScheduleStatus::Installed { .. });
+    let status_unknown = matches!(sched_status, ScheduleStatus::Unknown);
 
     let consent = if input.dry_run {
         false
@@ -78,9 +79,36 @@ pub(crate) fn run_init<S: Scheduler>(
     };
 
     let mut store_ready = ctx.paths.store_dir.exists();
+    let mut did_mutate = false;
+    if consent && !store_ready {
+        let _ = ctx.ensure_store()?;
+        store_ready = true;
+        did_mutate = true;
+    }
+
     let scheduler_action = if already_installed {
+        if matches!(
+            sched_status,
+            ScheduleStatus::Installed { enabled: false, .. }
+        ) {
+            warnings.push(
+                "scheduler is installed but disabled; run `bak schedule install` to activate it"
+                    .to_owned(),
+            );
+        }
         "already-installed"
     } else if consent {
+        if status_unknown {
+            return Err(CliError::new(
+                ErrorCode::IoError,
+                "init: scheduler status is unknown; refusing to overwrite existing schedule",
+                false,
+                Some(
+                    "run `bak schedule status` to inspect the scheduler before retrying `bak init --yes`"
+                        .to_owned(),
+                ),
+            ));
+        }
         let exe = exe_path.ok_or_else(|| {
             CliError::env_missing(
                 "init: resolve current executable failed",
@@ -96,8 +124,15 @@ pub(crate) fn run_init<S: Scheduler>(
             interval_seconds: Some(input.interval_seconds),
             last_run_unix: None,
         });
+        did_mutate = true;
         "installed"
     } else {
+        if status_unknown {
+            warnings.push(
+                "scheduler status is unknown; inspect with `bak schedule status` before running `bak init --yes`"
+                    .to_owned(),
+            );
+        }
         if input.dry_run {
             warnings.push("dry-run only: pass --yes to initialize store and scheduler".to_owned());
         } else if input.json && !input.yes {
@@ -108,7 +143,7 @@ pub(crate) fn run_init<S: Scheduler>(
 
     Ok(CommandOutput::with_warnings(
         InitData {
-            dry_run: input.dry_run || (!consent && !already_installed),
+            dry_run: input.dry_run || !did_mutate,
             detected_agents,
             store_ready,
             scheduler_action,
@@ -275,6 +310,85 @@ mod tests {
         )
         .unwrap();
         assert_eq!(second.data.scheduler_action, "already-installed");
+        assert!(second.data.dry_run);
+    }
+
+    #[test]
+    fn init_should_handle_unknown_status_missing_store_and_readonly_installed() {
+        let temp = TempDir::new().unwrap();
+        let ctx = test_ctx(&temp);
+        let slug = ProfileSlug::parse("default").unwrap();
+
+        // T07: unknown status blocks consented install without overwriting scheduler.
+        let unknown_fake = FakeScheduler::new();
+        unknown_fake.set_status(ScheduleStatus::Unknown);
+        let err = run_init(
+            &ctx,
+            &InitInput {
+                dry_run: false,
+                yes: true,
+                json: true,
+                interval: ScheduleInterval::Minutes(15),
+                interval_seconds: 900,
+                slug: slug.as_str().to_owned(),
+                interactive_tty: false,
+            },
+            &unknown_fake,
+            Some("/usr/local/bin/bak"),
+            1_766_664_000,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("unknown"));
+
+        // T09: read-only --json with already-installed disabled scheduler reports dry_run=true + warning.
+        let temp2 = TempDir::new().unwrap();
+        let ctx2 = test_ctx(&temp2);
+        let installed_fake = FakeScheduler::new();
+        installed_fake.set_status(ScheduleStatus::Installed {
+            enabled: false,
+            interval: Some(ScheduleInterval::Minutes(15)),
+        });
+        let ro = run_init(
+            &ctx2,
+            &InitInput {
+                dry_run: false,
+                yes: false,
+                json: true,
+                interval: ScheduleInterval::Minutes(15),
+                interval_seconds: 900,
+                slug: slug.as_str().to_owned(),
+                interactive_tty: false,
+            },
+            &installed_fake,
+            Some("/usr/local/bin/bak"),
+            1_766_664_000,
+        )
+        .unwrap();
+        assert!(ro.data.dry_run);
+        assert_eq!(ro.data.scheduler_action, "already-installed");
+        assert!(!ro.data.store_ready);
+        assert!(ro.warnings.iter().any(|w| w.contains("disabled")));
+
+        // T08: --yes ensures missing store even when scheduler is already installed.
+        let yes = run_init(
+            &ctx2,
+            &InitInput {
+                dry_run: false,
+                yes: true,
+                json: true,
+                interval: ScheduleInterval::Minutes(15),
+                interval_seconds: 900,
+                slug: slug.as_str().to_owned(),
+                interactive_tty: false,
+            },
+            &installed_fake,
+            Some("/usr/local/bin/bak"),
+            1_766_664_001,
+        )
+        .unwrap();
+        assert!(!yes.data.dry_run);
+        assert!(yes.data.store_ready);
+        assert_eq!(yes.data.scheduler_action, "already-installed");
     }
 
     #[test]

@@ -179,12 +179,30 @@ pub(crate) fn use_case_export(
     let (out_root, out_rel, to_filename) =
         resolve_export_destination(&ctx.fs, input, &prepared.snapshot_id, now_unix)?;
     let platform_tag = platform_str(ctx.paths.platform);
+    let stage_bundle_rel = if to_filename.is_some() {
+        Some(
+            CanonicalRelPath::parse(&format!(
+                ".bak-stage-{}-{now_unix}-{}.age.tmp",
+                prepared.snapshot_id.as_str(),
+                std::process::id()
+            ))
+            .map_err(|err| CliError::validation(format!("export staging filename: {err}")))?,
+        )
+    } else {
+        None
+    };
+    let mut stage_guard = StageFilesGuard {
+        fs: &ctx.fs,
+        root: &out_root,
+        rels: stage_bundle_rel.iter().cloned().collect(),
+    };
+    let write_rel = stage_bundle_rel.as_ref().unwrap_or(&out_rel);
     let meta = match sealed {
         SealedExportPlan::Excluded(plan) => export_encrypted_bundle_with_platform(
             &store,
             &ctx.fs,
             &out_root,
-            &out_rel,
+            write_rel,
             plan,
             cipher,
             now_unix,
@@ -195,7 +213,7 @@ pub(crate) fn use_case_export(
             &store,
             &ctx.fs,
             &out_root,
-            &out_rel,
+            write_rel,
             plan,
             cipher,
             now_unix,
@@ -204,18 +222,56 @@ pub(crate) fn use_case_export(
         )?,
     };
 
-    let (bundle_filename, bundle_sha256, checksum_file_written) =
-        if let Some(filename) = to_filename {
-            let hex = BlobDigest::sha256(meta.ciphertext_sha256).to_hex();
-            let sidecar_rel = CanonicalRelPath::parse(&format!("{filename}.sha256"))
-                .map_err(|err| CliError::validation(format!("export checksum sidecar: {err}")))?;
-            let sidecar_body = format!("{hex}  {filename}\n");
-            ctx.fs
-                .write_atomic(&out_root, &sidecar_rel, sidecar_body.as_bytes(), 0o600)?;
-            (Some(filename), Some(hex), Some(true))
-        } else {
-            (None, None, None)
-        };
+    let (bundle_filename, bundle_sha256, checksum_file_written) = if let (
+        Some(filename),
+        Some(stage_rel),
+    ) =
+        (to_filename, stage_bundle_rel.as_ref())
+    {
+        let hex = BlobDigest::sha256(meta.ciphertext_sha256).to_hex();
+        let sidecar_rel = CanonicalRelPath::parse(&format!("{filename}.sha256"))
+            .map_err(|err| CliError::validation(format!("export checksum sidecar: {err}")))?;
+        let sidecar_stage_rel = CanonicalRelPath::parse(&format!(
+            ".bak-stage-{}-{now_unix}-{}.sha256.tmp",
+            prepared.snapshot_id.as_str(),
+            std::process::id()
+        ))
+        .map_err(|err| CliError::validation(format!("export sidecar staging: {err}")))?;
+        let sidecar_body = format!("{hex}  {filename}\n");
+        stage_guard.rels.push(sidecar_stage_rel.clone());
+        ctx.fs.write_atomic(
+            &out_root,
+            &sidecar_stage_rel,
+            sidecar_body.as_bytes(),
+            0o600,
+        )?;
+        if !ctx.fs.publish_no_clobber(&out_root, stage_rel, &out_rel)? {
+            return Err(CliError::validation_with_hint(
+                "export destination: immutable bundle file already exists",
+                "wait one second or choose another directory so existing backups are never overwritten",
+            ));
+        }
+        match ctx
+            .fs
+            .publish_no_clobber(&out_root, &sidecar_stage_rel, &sidecar_rel)
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = ctx.fs.remove_file(&out_root, &out_rel);
+                return Err(CliError::validation(
+                    "export destination: checksum sidecar file already exists",
+                ));
+            }
+            Err(err) => {
+                let _ = ctx.fs.remove_file(&out_root, &out_rel);
+                return Err(CliError::from(err));
+            }
+        }
+        (Some(filename), Some(hex), Some(true))
+    } else {
+        (None, None, None)
+    };
+    drop(stage_guard);
 
     let mut warnings = Vec::new();
     if meta.contains_credentials {
@@ -426,6 +482,20 @@ fn seal_export_plan(
     }
 }
 
+struct StageFilesGuard<'a> {
+    fs: &'a OsFs,
+    root: &'a bak_core::VerifiedRoot,
+    rels: Vec<CanonicalRelPath>,
+}
+
+impl Drop for StageFilesGuard<'_> {
+    fn drop(&mut self) {
+        for rel in &self.rels {
+            let _ = self.fs.remove_file(self.root, rel);
+        }
+    }
+}
+
 pub(crate) fn format_immutable_bundle_filename(
     snapshot_id: &SnapshotId,
     now_unix: i64,
@@ -557,7 +627,7 @@ pub(crate) fn use_case_import(
     ctx: &AppContext,
     input: &ImportInput,
     cipher: &impl BundleCipher,
-    now_unix: i64,
+    now_fn: impl FnOnce() -> i64,
 ) -> Result<CommandOutput<ImportData>, CliError> {
     let config = ctx.load_config_readonly()?;
     let filtered_agents = validate_import_agents(&input.agents)?;
@@ -572,6 +642,9 @@ pub(crate) fn use_case_import(
         &ImportLimits::default(),
         input.include_credentials,
     )?;
+    // Sample wall clock after blocking passphrase stdin and decryption so the
+    // minted confirmation token gets its full TTL.
+    let now_unix = now_fn();
 
     let selected_entries = if let Some(ref slugs) = filtered_agents {
         imported
@@ -585,6 +658,12 @@ pub(crate) fn use_case_import(
     } else {
         imported.entries
     };
+    if filtered_agents.is_some() && selected_entries.is_empty() {
+        return Err(CliError::validation_with_hint(
+            "import: no bundle entries matched requested --agent filter",
+            "omit --agent to preview all entries in the bundle",
+        ));
+    }
     let selected_paths: Vec<String> = if filtered_agents.is_some() {
         let mut paths: Vec<String> = selected_entries
             .iter()
@@ -605,6 +684,7 @@ pub(crate) fn use_case_import(
     let mut bundle_fp_items = Vec::with_capacity(selected_entries.len());
     let mut preview_files = Vec::with_capacity(selected_entries.len());
     let mut symlink_warnings = Vec::new();
+    let mut external_override_target = false;
     let mut foreign_path_hits = 0usize;
 
     for staged in &selected_entries {
@@ -638,15 +718,16 @@ pub(crate) fn use_case_import(
             classify_path(&staged.entry.path, &[]),
             SensitivityClass::Clean
         );
+        let mapped_target =
+            placeholder_target_for_path(&ctx.paths, &ctx.env_overrides, &staged.entry.path);
+        if mapped_target.is_none() {
+            external_override_target = true;
+        }
         preview_files.push(ImportFileWire {
             path: staged.entry.path.as_str().to_owned(),
             action: restore_action_to_wire(action),
             is_credential,
-            mapped_target: Some(placeholder_target_for_path(
-                &ctx.paths,
-                &ctx.env_overrides,
-                &staged.entry.path,
-            )),
+            mapped_target,
         });
         live_states.push((staged.entry.path.clone(), state));
     }
@@ -660,6 +741,12 @@ pub(crate) fn use_case_import(
         warnings.push(format!(
             "cross-OS import remap: {src} -> {target_platform} (using {{{{HOME}}}}/{{{{CONFIG}}}}/{{{{DATA}}}} placeholders)"
         ));
+    }
+    if external_override_target {
+        warnings.push(
+            "some entries target an overridden harness directory outside HOME/CONFIG/DATA (path omitted)"
+                .to_owned(),
+        );
     }
     if foreign_path_hits > 0 {
         warnings.push(format!(

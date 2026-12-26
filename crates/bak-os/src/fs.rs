@@ -98,6 +98,43 @@ impl OsFs {
     }
 }
 
+impl OsFs {
+    /// Reads a regular file without dereferencing symlinks, enforcing `max_bytes`
+    /// during the read itself so concurrent growth cannot exceed the cap.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FsError::NotFound`] if missing, [`FsError::SymlinkRefused`] if
+    /// symlink/reparse point, or [`FsError::Io`] if non-regular or exceeding `max_bytes`.
+    pub fn read_file_bounded(
+        &self,
+        root: &VerifiedRoot,
+        rel: &CanonicalRelPath,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, FsError> {
+        imp::read_file_bounded(root, rel, max_bytes)
+    }
+
+    /// Atomically publishes `src_rel` to `dest_rel` within `root` without
+    /// overwriting an existing file or symlink (`linkat` / `hard_link`).
+    ///
+    /// Returns `Ok(true)` when published, or `Ok(false)` when `dest_rel`
+    /// already exists (including a dangling symlink).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FsError`] if parent traversal fails, `src_rel` is missing or
+    /// a symlink/reparse point, or the OS link call fails.
+    pub fn publish_no_clobber(
+        &self,
+        root: &VerifiedRoot,
+        src_rel: &CanonicalRelPath,
+        dest_rel: &CanonicalRelPath,
+    ) -> Result<bool, FsError> {
+        imp::publish_no_clobber(root, src_rel, dest_rel)
+    }
+}
+
 /// Validates that a symlink target is strictly relative and stays inside the root
 /// when resolved lexically from `rel`'s parent directory.
 ///
@@ -194,7 +231,7 @@ mod imp {
     use bak_core::types::{CanonicalRelPath, EntryKind, EntryMeta, VerifiedRoot};
     use rustix::fd::OwnedFd;
     use rustix::fs::{
-        AtFlags, Dir, FileType, Mode, OFlags, Stat, fchmod, fstat, fsync, mkdirat, openat,
+        AtFlags, Dir, FileType, Mode, OFlags, Stat, fchmod, fstat, fsync, linkat, mkdirat, openat,
         readlinkat, renameat, statat, symlinkat, unlinkat,
     };
     use rustix::io::Errno;
@@ -470,6 +507,57 @@ mod imp {
         Err(FsError::Io {
             context: "create temp file: exhausted unique temp names".to_owned(),
         })
+    }
+
+    pub(super) fn read_file_bounded(
+        root: &VerifiedRoot,
+        rel: &CanonicalRelPath,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, FsError> {
+        let (parent_fd, leaf) = open_parent_dir(root, rel, false)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let file_fd = openat(&parent_fd, leaf, flags, Mode::empty())
+            .map_err(|err| map_errno("open file for bounded read", err))?;
+        let st = fstat(&file_fd).map_err(|err| map_errno("stat open file", err))?;
+        if file_type_from_stat(&st) != FileType::RegularFile {
+            return Err(FsError::Io {
+                context: "read file bounded: entry is not a regular file".to_owned(),
+            });
+        }
+        let file = File::from(file_fd);
+        let mut buf = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|err| super::map_io_error("read file bounded", &err))?;
+        if buf.len() as u64 > max_bytes {
+            return Err(FsError::Io {
+                context: "read file bounded: entry exceeds byte cap".to_owned(),
+            });
+        }
+        Ok(buf)
+    }
+
+    pub(super) fn publish_no_clobber(
+        root: &VerifiedRoot,
+        src_rel: &CanonicalRelPath,
+        dest_rel: &CanonicalRelPath,
+    ) -> Result<bool, FsError> {
+        let (src_parent, src_leaf) = open_parent_dir(root, src_rel, false)?;
+        let (dst_parent, dst_leaf) = open_parent_dir(root, dest_rel, false)?;
+        match linkat(
+            &src_parent,
+            src_leaf,
+            &dst_parent,
+            dst_leaf,
+            AtFlags::empty(),
+        ) {
+            Ok(()) => {
+                fsync(&dst_parent).map_err(|err| map_errno("fsync parent directory", err))?;
+                Ok(true)
+            }
+            Err(Errno::EXIST) => Ok(false),
+            Err(err) => Err(map_errno("publish no clobber", err)),
+        }
     }
 
     impl SafeFs for OsFs {
@@ -1284,6 +1372,58 @@ mod imp {
         check_dir_not_reparse(path, "inspect dir acl")?;
         let mut user_sid = current_process_user_sid()?;
         inspect_private_dir_acl_with_sid(path, &mut user_sid)
+    }
+
+    pub(super) fn read_file_bounded(
+        root: &VerifiedRoot,
+        rel: &CanonicalRelPath,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, FsError> {
+        let target = resolve_checked_path(root, rel, false)?;
+        let meta =
+            std::fs::symlink_metadata(&target).map_err(|err| map_io_error("stat file", &err))?;
+        if is_reparse_point(&meta) {
+            return Err(FsError::SymlinkRefused);
+        }
+        if !meta.is_file() {
+            return Err(FsError::Io {
+                context: "read file bounded: entry is not a regular file".to_owned(),
+            });
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_ALL)
+            .open(&target)
+            .map_err(|err| map_io_error("open file for bounded read", &err))?;
+        let mut buf = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|err| map_io_error("read file bounded", &err))?;
+        if buf.len() as u64 > max_bytes {
+            return Err(FsError::Io {
+                context: "read file bounded: entry exceeds byte cap".to_owned(),
+            });
+        }
+        Ok(buf)
+    }
+
+    pub(super) fn publish_no_clobber(
+        root: &VerifiedRoot,
+        src_rel: &CanonicalRelPath,
+        dest_rel: &CanonicalRelPath,
+    ) -> Result<bool, FsError> {
+        let src_path = resolve_checked_path(root, src_rel, false)?;
+        let src_meta = std::fs::symlink_metadata(&src_path)
+            .map_err(|err| map_io_error("stat staging file", &err))?;
+        if is_reparse_point(&src_meta) {
+            return Err(FsError::SymlinkRefused);
+        }
+        let dst_path = resolve_checked_path(root, dest_rel, false)?;
+        match std::fs::hard_link(&src_path, &dst_path) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(err) => Err(map_io_error("publish no clobber", &err)),
+        }
     }
 
     impl SafeFs for OsFs {

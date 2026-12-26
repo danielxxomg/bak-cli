@@ -9,7 +9,7 @@ use bak_core::{CanonicalRelPath, EntryKind, SafeFs};
 use serde_json::Value;
 
 use crate::app::AppContext;
-use crate::collect::resolve_live_location;
+use crate::collect::mapped_roots;
 use crate::wire::{DoctorCheckWire, WireCheckStatus};
 
 const MAX_DOCTOR_CONFIG_BYTES: u64 = 1024 * 1024;
@@ -26,7 +26,7 @@ pub(crate) fn collect_silent_data_loss_checks(
     let has_agent = |id: &str| detected_agents.iter().any(|a| a == id);
 
     let claude_json = if has_agent("claude") {
-        let parsed = read_json_config_bounded(ctx, ".claude/settings.json");
+        let parsed = read_agent_json_config_bounded(ctx, "claude", "settings.json");
         let check = check_claude_cleanup_period(parsed.as_ref());
         if check.status == WireCheckStatus::Warn {
             warnings.push(check.message.clone());
@@ -38,17 +38,17 @@ pub(crate) fn collect_silent_data_loss_checks(
     };
 
     let codex_hooks = if has_agent("codex") {
-        read_json_config_bounded(ctx, ".codex/hooks.json")
+        read_agent_json_config_bounded(ctx, "codex", "hooks.json")
     } else {
         None
     };
     let gemini_json = if has_agent("gemini") {
-        read_json_config_bounded(ctx, ".gemini/settings.json")
+        read_agent_json_config_bounded(ctx, "gemini", "settings.json")
     } else {
         None
     };
     let opencode_json = if has_agent("opencode") {
-        read_json_config_bounded(ctx, ".config/opencode/opencode.json")
+        read_agent_json_config_bounded(ctx, "opencode", "opencode.json")
     } else {
         None
     };
@@ -79,19 +79,35 @@ pub(crate) fn collect_silent_data_loss_checks(
     }
 }
 
-fn read_json_config_bounded(ctx: &AppContext, canonical_rel: &str) -> Option<Value> {
-    let rel = CanonicalRelPath::parse(canonical_rel).ok()?;
-    let loc = resolve_live_location(&ctx.paths, &ctx.env_overrides, &rel)?;
-    if !loc.base_dir.exists() {
-        return None;
+fn read_agent_json_config_bounded(ctx: &AppContext, agent: &str, file_name: &str) -> Option<Value> {
+    for mapped in mapped_roots(&ctx.paths, &ctx.env_overrides) {
+        if mapped.agent != agent || !mapped.fs_root.exists() {
+            continue;
+        }
+        let rel_str = if mapped.rel_base.is_empty() {
+            file_name.to_owned()
+        } else {
+            format!("{}/{file_name}", mapped.rel_base)
+        };
+        let Ok(rel) = CanonicalRelPath::parse(&rel_str) else {
+            continue;
+        };
+        let Ok(root) = AppContext::verify_existing_dir(&mapped.fs_root) else {
+            continue;
+        };
+        let Ok(meta) = ctx.fs.metadata(&root, &rel) else {
+            continue;
+        };
+        if meta.kind != EntryKind::Regular || meta.size > MAX_DOCTOR_CONFIG_BYTES {
+            return None;
+        }
+        let bytes = ctx
+            .fs
+            .read_file_bounded(&root, &rel, MAX_DOCTOR_CONFIG_BYTES)
+            .ok()?;
+        return serde_json::from_slice(&bytes).ok();
     }
-    let root = AppContext::verify_existing_dir(&loc.base_dir).ok()?;
-    let meta = ctx.fs.metadata(&root, &loc.rel_path).ok()?;
-    if meta.kind != EntryKind::Regular || meta.size > MAX_DOCTOR_CONFIG_BYTES {
-        return None;
-    }
-    let bytes = ctx.fs.read_file(&root, &loc.rel_path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    None
 }
 
 fn check_claude_cleanup_period(settings: Option<&Value>) -> DoctorCheckWire {
@@ -200,7 +216,7 @@ fn check_hook_wiring(targets: &[Option<(&str, Option<&Value>)>; 4]) -> Option<Do
     let mut missing = Vec::new();
     for entry in targets.iter().flatten() {
         let (agent, json_opt) = *entry;
-        let wired = json_opt.is_some_and(json_contains_hook_needle);
+        let wired = json_opt.is_some_and(|json| is_agent_hook_wired(agent, json));
         if !wired {
             missing.push(agent);
         }
@@ -226,13 +242,49 @@ fn check_hook_wiring(targets: &[Option<(&str, Option<&Value>)>; 4]) -> Option<Do
     }
 }
 
-fn json_contains_hook_needle(value: &Value) -> bool {
-    match value {
-        Value::String(s) => s.contains(HOOK_NEEDLE),
-        Value::Array(items) => items.iter().any(json_contains_hook_needle),
-        Value::Object(map) => map.values().any(json_contains_hook_needle),
-        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+fn is_agent_hook_wired(agent: &str, json: &Value) -> bool {
+    match agent {
+        "claude" | "codex" => event_has_hook_command(json, "PreToolUse"),
+        "gemini" => event_has_hook_command(json, "BeforeTool"),
+        "opencode" => {
+            let matches_event = json
+                .get("event")
+                .and_then(Value::as_str)
+                .is_some_and(|ev| ev == "tool.execute.before");
+            let matches_cmd = json
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|cmd| cmd.contains(HOOK_NEEDLE));
+            matches_event && matches_cmd
+        }
+        _ => false,
     }
+}
+
+fn event_has_hook_command(json: &Value, event: &str) -> bool {
+    json.get("hooks")
+        .and_then(|h| h.get(event))
+        .and_then(Value::as_array)
+        .is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|hooks| {
+                        hooks.iter().any(|hook| {
+                            let valid_type = hook
+                                .get("type")
+                                .and_then(Value::as_str)
+                                .is_none_or(|t| t == "command");
+                            valid_type
+                                && hook
+                                    .get("command")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|cmd| cmd.contains(HOOK_NEEDLE))
+                        })
+                    })
+            })
+        })
 }
 
 #[cfg(test)]
@@ -352,7 +404,7 @@ mod tests {
             "a".repeat(usize::try_from(MAX_DOCTOR_CONFIG_BYTES).unwrap() + 16)
         );
         fs::write(claude.join("settings.json"), big).unwrap();
-        assert!(read_json_config_bounded(&ctx, ".claude/settings.json").is_none());
+        assert!(read_agent_json_config_bounded(&ctx, "claude", "settings.json").is_none());
 
         #[cfg(unix)]
         {
@@ -360,7 +412,38 @@ mod tests {
             fs::write(&target, r#"{"cleanupPeriodDays":90}"#).unwrap();
             fs::remove_file(claude.join("settings.json")).unwrap();
             std::os::unix::fs::symlink(&target, claude.join("settings.json")).unwrap();
-            assert!(read_json_config_bounded(&ctx, ".claude/settings.json").is_none());
+            assert!(read_agent_json_config_bounded(&ctx, "claude", "settings.json").is_none());
         }
+    }
+
+    #[test]
+    fn hook_wiring_should_ignore_env_strings_and_respect_agent_overrides() {
+        let temp = TempDir::new().unwrap();
+        let mut ctx = test_ctx(&temp);
+        let custom_claude = ctx.paths.home_dir.join("custom-claude");
+        fs::create_dir_all(&custom_claude).unwrap();
+        ctx.env_overrides = vec![(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            custom_claude.to_string_lossy().into_owned(),
+        )];
+        fs::write(
+            custom_claude.join("settings.json"),
+            r#"{"cleanupPeriodDays":45,"env":{"BAK_PRE_EDIT_COMMAND":"bak hook pre-edit --agent claude"}}"#,
+        )
+        .unwrap();
+
+        let mut checks = Vec::new();
+        let mut warnings = Vec::new();
+        collect_silent_data_loss_checks(&ctx, &["claude".to_owned()], &mut checks, &mut warnings);
+
+        let cleanup = checks
+            .iter()
+            .find(|c| c.id == "claude-cleanup-period")
+            .unwrap();
+        assert_eq!(cleanup.status, WireCheckStatus::Pass);
+
+        let wiring = checks.iter().find(|c| c.id == "hook-wiring").unwrap();
+        assert_eq!(wiring.status, WireCheckStatus::Warn);
+        assert!(wiring.message.contains("claude"));
     }
 }

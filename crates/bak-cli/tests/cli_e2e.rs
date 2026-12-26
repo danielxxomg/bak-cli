@@ -1175,6 +1175,17 @@ fn init_dry_run_and_json_stay_readonly_and_match_schema() {
     for key in required {
         assert!(data.contains_key(key.as_str().unwrap()));
     }
+    let env_schema: Value = serde_json::from_str(
+        &fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/v1/envelope.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let cmds = env_schema["properties"]["command"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(cmds.iter().any(|v| v == "init"));
 }
 
 #[test]

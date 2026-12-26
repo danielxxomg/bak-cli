@@ -37,11 +37,14 @@ cargo build -p bak-cli --release --locked
 Verify downloaded release archives from [GitHub Releases](https://github.com/danielxxomg/bak-cli/releases):
 
 ```bash
-sha256sum -c checksums.txt
+# Verify only the archive you downloaded (replace <VERSION> and <TARGET>.<ext>)
+grep "bak-<VERSION>-<TARGET>.<ext>$" checksums.txt | sha256sum -c -
 gh attestation verify bak-<VERSION>-<TARGET>.<ext> --owner danielxxomg
 ```
 
 ## Quickstart
+
+If you built from source with `cargo build -p bak-cli --release --locked`, invoke `./target/release/bak` (or install onto `PATH` via `cargo install --path crates/bak-cli --locked`).
 
 ```bash
 bak status

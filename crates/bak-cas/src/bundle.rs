@@ -227,6 +227,18 @@ struct PreparedExportHeader {
     contains_rotating_auth: bool,
 }
 
+fn validate_source_platform(platform: Option<&str>) -> Result<Option<String>, CasError> {
+    let Some(raw) = platform else {
+        return Ok(None);
+    };
+    match raw {
+        "linux" | "macos" | "windows" => Ok(Some(raw.to_owned())),
+        _ => Err(CasError::BundleFormat {
+            context: "unsupported source_platform value in bundle metadata".to_owned(),
+        }),
+    }
+}
+
 fn prepare_export_header(
     snapshot_id: &SnapshotId,
     created_at_unix: i64,
@@ -236,6 +248,7 @@ fn prepare_export_header(
     max_bundle_bytes: u64,
     source_platform: Option<&str>,
 ) -> Result<PreparedExportHeader, CasError> {
+    let validated_platform = validate_source_platform(source_platform)?;
     let mut seen_keys = HashSet::with_capacity(ordered_entries.len());
     let mut header_entries = Vec::with_capacity(ordered_entries.len());
     let mut total_plaintext_bytes = 0u64;
@@ -298,7 +311,7 @@ fn prepare_export_header(
         created_at_unix,
         contains_credentials,
         contains_rotating_auth,
-        source_platform,
+        source_platform: validated_platform.as_deref(),
         skipped_credentials: skipped_wire,
         entries: header_entries,
     };
@@ -632,12 +645,13 @@ pub fn import_encrypted_bundle_bytes<C: BundleCipher>(
         .into_restore_plan()
         .map_err(CoreError::from)?;
 
+    let source_platform = validate_source_platform(header.source_platform.as_deref())?;
     Ok(ImportedBundle {
         snapshot_id,
         created_at_unix: header.created_at_unix,
         contains_credentials,
         contains_rotating_auth,
-        source_platform: header.source_platform,
+        source_platform,
         skipped_credentials,
         entries: staged,
         restore_plan,

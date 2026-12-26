@@ -832,7 +832,7 @@ fn run_import_should_report_applied_count_and_skipped_symlink_warnings() {
             agents: Vec::new(),
         },
         &cipher,
-        now,
+        || now,
     )
     .unwrap();
     let token = preview.data.confirm_token.unwrap();
@@ -849,7 +849,7 @@ fn run_import_should_report_applied_count_and_skipped_symlink_warnings() {
             agents: Vec::new(),
         },
         &cipher,
-        now + 1,
+        || now + 1,
     )
     .unwrap();
 
@@ -981,7 +981,7 @@ fn import_should_filter_by_agent_and_preview_cross_os_remap() {
             agents: vec!["opencode".to_owned()],
         },
         &cipher,
-        now,
+        || now,
     )
     .unwrap();
     assert_eq!(preview.data.source_platform.as_deref(), Some("macos"));
@@ -1025,7 +1025,7 @@ fn import_should_filter_by_agent_and_preview_cross_os_remap() {
             agents: vec!["opencode".to_owned()],
         },
         &cipher,
-        now + 1,
+        || now + 1,
     )
     .unwrap();
     assert_eq!(applied.data.restored_count, 1);
@@ -1071,7 +1071,7 @@ fn import_should_reject_unknown_agent_and_accept_legacy_header() {
             agents: vec!["not-an-agent".to_owned()],
         },
         &cipher,
-        now,
+        || now,
     )
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::ValidationError);
@@ -1088,9 +1088,140 @@ fn import_should_reject_unknown_agent_and_accept_legacy_header() {
             agents: Vec::new(),
         },
         &cipher,
-        now,
+        || now,
     )
     .unwrap();
     assert_eq!(legacy_preview.data.source_platform, None);
     assert_eq!(legacy_preview.data.files.len(), 2);
+}
+
+#[test]
+fn import_should_handle_overrides_empty_filter_and_invalid_source_platform() {
+    let temp = TempDir::new().unwrap();
+    let mut ctx = test_ctx(&temp);
+    let custom_claude = ctx.paths.home_dir.join("custom-claude");
+    let external_opencode = temp.path().join("external-opencode");
+    fs::create_dir_all(&custom_claude).unwrap();
+    fs::create_dir_all(&external_opencode).unwrap();
+    ctx.env_overrides = vec![
+        (
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            custom_claude.to_string_lossy().into_owned(),
+        ),
+        (
+            "OPENCODE_CONFIG_DIR".to_owned(),
+            external_opencode.to_string_lossy().into_owned(),
+        ),
+    ];
+
+    let cipher = AgeCipher::new();
+    let (sk, pk) = bak_cas::generate_pq_keypair();
+    let id_path = temp.path().join("id.txt");
+    fs::write(&id_path, sk.as_bytes()).unwrap();
+    let bundle_path = temp.path().join("bundle.age");
+    fs::write(
+        &bundle_path,
+        build_cross_platform_bundle(cipher, &pk, Some("linux"), b"{}", b"{}"),
+    )
+    .unwrap();
+
+    // T02: canonical .claude/settings.json matches --agent claude even with CLAUDE_CONFIG_DIR override.
+    let claude_preview = use_case_import(
+        &ctx,
+        &ImportInput {
+            path: bundle_path.clone(),
+            identity: Some(id_path.clone()),
+            passphrase_stdin: false,
+            include_credentials: false,
+            dry_run: true,
+            confirm_token: None,
+            agents: vec!["claude".to_owned()],
+        },
+        &cipher,
+        || 1_766_664_010,
+    )
+    .unwrap();
+    assert_eq!(claude_preview.data.files.len(), 1);
+    assert_eq!(claude_preview.data.files[0].path, ".claude/settings.json");
+
+    // T03: external override outside HOME/CONFIG/DATA omits mapped_target with redacted warning.
+    let oc_preview = use_case_import(
+        &ctx,
+        &ImportInput {
+            path: bundle_path.clone(),
+            identity: Some(id_path.clone()),
+            passphrase_stdin: false,
+            include_credentials: false,
+            dry_run: true,
+            confirm_token: None,
+            agents: vec!["opencode".to_owned()],
+        },
+        &cipher,
+        || 1_766_664_010,
+    )
+    .unwrap();
+    assert_eq!(oc_preview.data.files[0].mapped_target, None);
+    assert!(
+        oc_preview
+            .warnings
+            .iter()
+            .any(|w| w.contains("outside HOME/CONFIG/DATA"))
+    );
+    assert!(
+        !oc_preview
+            .warnings
+            .iter()
+            .any(|w| w.contains("external-opencode"))
+    );
+
+    // T12: empty agent selection fails cleanly before minting a token.
+    let empty_err = use_case_import(
+        &ctx,
+        &ImportInput {
+            path: bundle_path,
+            identity: Some(id_path),
+            passphrase_stdin: false,
+            include_credentials: false,
+            dry_run: true,
+            confirm_token: None,
+            agents: vec!["codex".to_owned()],
+        },
+        &cipher,
+        || 1_766_664_010,
+    )
+    .unwrap_err();
+    assert_eq!(empty_err.code, ErrorCode::ValidationError);
+    assert!(empty_err.message.contains("no bundle entries matched"));
+}
+
+#[test]
+fn import_should_reject_unsupported_source_platform() {
+    let temp = TempDir::new().unwrap();
+    let ctx = test_ctx(&temp);
+    let cipher = AgeCipher::new();
+    let (sk, pk) = bak_cas::generate_pq_keypair();
+    let id_path = temp.path().join("id.txt");
+    fs::write(&id_path, sk.as_bytes()).unwrap();
+    let bad_plat_path = temp.path().join("bad-plat.age");
+    fs::write(
+        &bad_plat_path,
+        build_cross_platform_bundle(cipher, &pk, Some("freebsd"), b"{}", b"{}"),
+    )
+    .unwrap();
+    let plat_err = use_case_import(
+        &ctx,
+        &ImportInput {
+            path: bad_plat_path,
+            identity: Some(id_path),
+            passphrase_stdin: false,
+            include_credentials: false,
+            dry_run: true,
+            confirm_token: None,
+            agents: Vec::new(),
+        },
+        &cipher,
+        || 1_766_664_010,
+    )
+    .unwrap_err();
+    assert!(plat_err.message.contains("source_platform"));
 }

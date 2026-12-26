@@ -250,38 +250,38 @@ fn best_mapped_root(
     best.map(|(_, root)| root)
 }
 
-/// Returns the owning agent harness ID for `canonical_path` using longest-prefix match.
+/// Returns the owning agent harness ID for `canonical_path` independent of destination overrides,
+/// falling back to longest-prefix match against active mapped roots.
 #[must_use]
 pub(crate) fn agent_for_canonical_path(
     paths: &EnvPaths,
     env_overrides: &[(String, String)],
     canonical_path: &CanonicalRelPath,
 ) -> Option<&'static str> {
-    if canonical_path.case_fold_key().as_str() == CLAUDE_STATE_FILE {
-        return Some("claude");
-    }
-    best_mapped_root(paths, env_overrides, canonical_path).map(|root| root.agent)
+    agent_for_path(canonical_path)
+        .or_else(|| best_mapped_root(paths, env_overrides, canonical_path).map(|root| root.agent))
 }
 
 /// Formats a redacted placeholder remap target (`{{HOME}}/...`, `{{CONFIG}}/...`, `{{DATA}}/...`)
-/// without exposing usernames or absolute host directories.
+/// without exposing usernames or absolute host directories. Returns `None` when the destination
+/// override resolves outside `HOME`, `CONFIG`, and `DATA`.
 #[must_use]
 pub(crate) fn placeholder_target_for_path(
     paths: &EnvPaths,
     env_overrides: &[(String, String)],
     canonical_path: &CanonicalRelPath,
-) -> String {
-    let Some(loc) = resolve_live_location(paths, env_overrides, canonical_path) else {
-        return format!("{{{{HOME}}}}/{}", canonical_path.as_str());
-    };
+) -> Option<String> {
+    let loc = resolve_live_location(paths, env_overrides, canonical_path)?;
     let root_tag = if loc.base_dir == paths.config_root {
         "{{CONFIG}}"
     } else if loc.base_dir == paths.data_root {
         "{{DATA}}"
-    } else {
+    } else if loc.base_dir == paths.home_dir {
         "{{HOME}}"
+    } else {
+        return None;
     };
-    format!("{root_tag}/{}", loc.rel_path.as_str())
+    Some(format!("{root_tag}/{}", loc.rel_path.as_str()))
 }
 
 /// Resolves a canonical relative path back to its physical `(base_dir, rel_path)` root.
