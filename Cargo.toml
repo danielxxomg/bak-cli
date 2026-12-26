@@ -46,6 +46,10 @@ regex-lite = "0.1.9"
 rmcp = { version = "3.17.0", default-features = false, features = ["server", "transport-io", "macros"] }
 tokio = { version = "1.55.0", default-features = false, features = ["rt", "io-std", "io-util", "sync", "time"] }
 
+# Optional terminal UI (bak-cli `ui` feature only; OFF by default)
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache", "underline-color"] }
+crossterm = { version = "0.29.0", default-features = false, features = ["events", "windows"] }
+
 # Errors, logging & testing
 thiserror = "2.0.24"
 tracing = "0.1.45"
