@@ -325,3 +325,127 @@ fn clip_lines(text: &str, max_lines: usize) -> (String, bool) {
 
     (out, truncated)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::*;
+
+    fn rel(raw: &str) -> CanonicalRelPath {
+        CanonicalRelPath::parse(raw).unwrap()
+    }
+
+    #[test]
+    fn diff_bytes_with_policy_covers_absent_added_removed_unchanged_and_binary() {
+        let p = rel(".config/opencode/opencode.json");
+
+        let none_none = diff_bytes_with_policy(&p, None, None, &SensitivityClass::Clean, false, 10);
+        assert_eq!(none_none.status, DiffStatus::Unchanged);
+        assert_eq!(none_none.size_bytes, Some(0));
+        assert!(none_none.sha256_prefix.is_none());
+
+        let same = diff_bytes_with_policy(
+            &p,
+            Some(b"same\n"),
+            Some(b"same\n"),
+            &SensitivityClass::Clean,
+            false,
+            10,
+        );
+        assert_eq!(same.status, DiffStatus::Unchanged);
+        assert_eq!(same.size_bytes, Some(5));
+        assert!(same.sha256_prefix.is_some());
+
+        let added = diff_bytes_with_policy(
+            &p,
+            None,
+            Some(b"hello\n"),
+            &SensitivityClass::Clean,
+            false,
+            10,
+        );
+        assert!(matches!(added.status, DiffStatus::Added { .. }));
+        assert_eq!(added.lines_added, 1);
+
+        let removed = diff_bytes_with_policy(
+            &p,
+            Some(b"gone\n"),
+            None,
+            &SensitivityClass::Clean,
+            false,
+            10,
+        );
+        assert!(matches!(removed.status, DiffStatus::Removed { .. }));
+        assert_eq!(removed.lines_removed, 1);
+
+        let bin = diff_bytes_with_policy(
+            &p,
+            Some(&[0, 1, 2]),
+            Some(&[0, 1, 3]),
+            &SensitivityClass::Clean,
+            false,
+            10,
+        );
+        assert!(bin.binary);
+        assert!(bin.hunks.is_none());
+
+        let invalid_utf8 = diff_bytes_with_policy(
+            &p,
+            Some(&[0xff, 0xfe]),
+            Some(b"ok"),
+            &SensitivityClass::Clean,
+            false,
+            10,
+        );
+        assert!(invalid_utf8.binary);
+
+        let zero_clip = diff_bytes_with_policy(
+            &p,
+            Some(b"a\n"),
+            Some(b"b\n"),
+            &SensitivityClass::Clean,
+            false,
+            0,
+        );
+        assert!(zero_clip.truncated);
+        assert_eq!(zero_clip.hunks.as_deref(), Some(""));
+
+        let unredacted = diff_bytes_with_policy(
+            &p,
+            Some(b"old\n"),
+            Some(b"new\n"),
+            &SensitivityClass::DetectedSecret {
+                rule: Cow::Borrowed("test-rule"),
+            },
+            true,
+            10,
+        );
+        assert!(!unredacted.redacted);
+        assert!(unredacted.hunks.is_some());
+    }
+
+    #[test]
+    fn cap_diff_payload_preserves_redaction_and_truncates_remaining_hunks() {
+        let p = rel(".config/opencode/a.json");
+        let redacted = diff_bytes_with_policy(
+            &p,
+            Some(b"s1"),
+            Some(b"s2"),
+            &SensitivityClass::CredentialFile {
+                rule: Cow::Borrowed("cred"),
+            },
+            false,
+            10,
+        );
+        let modified_one = diff_bytes(&p, b"old\nline\n", b"new\nline\n", 50);
+        let modified_two = diff_bytes(&p, b"x\n", b"y\n", 50);
+
+        let mut files = vec![redacted, modified_one, modified_two];
+        let truncated = cap_diff_payload(&mut files, 330);
+        assert!(truncated);
+        assert_eq!(files[0].hunks.as_deref(), Some(mask_secret()));
+        assert!(!files[0].truncated);
+        assert!(files[1].truncated || files[2].truncated);
+    }
+}
