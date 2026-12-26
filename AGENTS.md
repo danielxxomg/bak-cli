@@ -48,3 +48,5 @@ bak-cli (bin `bak`, sync `fn main`, feature `mcp` default-on)
 - Conventional Commits (`feat:`, `fix:`, `test:`, `chore:`, `docs:`), atomic ~150-400 changed lines, tests and docs alongside code.
 - Never include AI attribution (`Co-Authored-By`).
 - Never place `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`, or `.agents/` inside `omarchy-bak-plugin`.
+- Use the `bak-ecosystem` skill (`/home/danielxxomg/.gemini/antigravity-cli/skills/bak-ecosystem/SKILL.md`) for PR-first workflow, CodeRabbit gates, and companion/channel rules.
+- Always open a PR from a feature branch (never push directly to `main`), and require explicit per-channel user confirmation before publishing to any external registry or store.
