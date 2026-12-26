@@ -232,7 +232,8 @@ fn dispatch(cli: Cli) -> ExitCode {
             finish(
                 "export",
                 args.json,
-                ops::use_case_export(&ctx, &input, &cipher, now_unix),
+                ops::use_case_export(&ctx, &input, &cipher, now_unix)
+                    .map(|out| out.into_command_output(ops::export_outcome_to_wire)),
                 |out, data| format::write_export(out, data),
             )
         }
@@ -250,14 +251,16 @@ fn dispatch(cli: Cli) -> ExitCode {
             finish(
                 "import",
                 args.json,
-                ops::use_case_import(&ctx, &input, &cipher, AppContext::now_unix),
+                ops::use_case_import(&ctx, &input, &cipher, AppContext::now_unix)
+                    .map(|out| out.into_command_output(ops::import_outcome_to_wire)),
                 |out, data| format::write_import(out, data),
             )
         }
         Command::Doctor(args) => finish(
             "doctor",
             args.json,
-            Ok(ops::use_case_doctor(&ctx, now_unix)),
+            Ok(ops::use_case_doctor(&ctx, now_unix)
+                .into_command_output(ops::doctor_outcome_to_wire)),
             |out, data| format::write_doctor(out, data),
         ),
         Command::Init(args) => {
@@ -321,7 +324,8 @@ fn dispatch(cli: Cli) -> ExitCode {
             finish(
                 "schedule",
                 json,
-                ops::use_case_schedule(&ctx, &ScheduleInput { action }),
+                ops::use_case_schedule(&ctx, &ScheduleInput { action })
+                    .map(|out| out.into_command_output(ops::schedule_outcome_to_wire)),
                 |out, data| format::write_schedule(out, data),
             )
         }
@@ -335,7 +339,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                     },
                     now_unix,
                 );
-                let _ = write_json_line(&decision);
+                let _ = write_json_line(&ops::hook_decision_to_wire(decision.0, decision.1));
                 ExitCode::from(code)
             }
             HookCommand::Install { agent, json } => finish(
@@ -346,13 +350,15 @@ fn dispatch(cli: Cli) -> ExitCode {
                     &HookInfoInput::Install {
                         agent: agent.map(map_hook_agent),
                     },
-                ),
+                )
+                .map(|out| out.into_command_output(ops::hook_info_outcome_to_wire)),
                 |out, data| format::write_hook_info(out, data),
             ),
             HookCommand::Status { json } => finish(
                 "hook",
                 json,
-                ops::use_case_hook_info(&ctx, &HookInfoInput::Status),
+                ops::use_case_hook_info(&ctx, &HookInfoInput::Status)
+                    .map(|out| out.into_command_output(ops::hook_info_outcome_to_wire)),
                 |out, data| format::write_hook_info(out, data),
             ),
         },
@@ -365,7 +371,8 @@ fn dispatch(cli: Cli) -> ExitCode {
             finish(
                 "config",
                 json,
-                ops::use_case_config(&ctx, &ConfigInput { action }, now_unix),
+                ops::use_case_config(&ctx, &ConfigInput { action }, now_unix)
+                    .map(|out| out.into_command_output(ops::config_outcome_to_wire)),
                 |out, data| format::write_config(out, data),
             )
         }

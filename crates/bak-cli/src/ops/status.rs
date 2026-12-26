@@ -1,10 +1,10 @@
 //! Status, snapshot capture, pagination list, and scheduler/store health helpers.
 
 use super::{
-    LastSnapshotOutcome, ListInput, ListOutcome, MAX_LIST_LIMIT, SchedulerBackendOutcome,
-    SchedulerStatusOutcome, SecurityStatusOutcome, SnapInput, SnapOutcome, SnapshotSummaryOutcome,
-    StatusOutcome, StatusStateOutcome, UseCaseOutput, acquire_store_lock, interval_to_seconds,
-    scheduler_outcome_to_wire, validate_label,
+    DoctorCheckOutcome, DoctorCheckStatusOutcome, LastSnapshotOutcome, ListInput, ListOutcome,
+    MAX_LIST_LIMIT, SchedulerBackendOutcome, SchedulerStatusOutcome, SecurityStatusOutcome,
+    SnapInput, SnapOutcome, SnapshotSummaryOutcome, StatusOutcome, StatusStateOutcome,
+    UseCaseOutput, acquire_store_lock, interval_to_seconds, validate_label,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -20,9 +20,7 @@ use bak_os::NativeScheduler;
 
 use crate::app::{AppContext, SchedulerMeta};
 use crate::collect::{agent_for_path, collect_authored_entries, detect_tracked_agents};
-use crate::wire::{
-    CliError, DoctorCheckWire, SchedulerWire, WireCheckStatus, WireSchedulerBackend,
-};
+use crate::wire::{CliError, WireSchedulerBackend};
 
 ///
 /// # Errors
@@ -369,27 +367,27 @@ pub(crate) fn build_store_permissions_check(
     exists: bool,
     mode: &str,
     warnings: &mut Vec<String>,
-) -> DoctorCheckWire {
+) -> DoctorCheckOutcome {
     if !exists {
-        DoctorCheckWire {
+        DoctorCheckOutcome {
             id: "store-permissions".to_owned(),
-            status: WireCheckStatus::Skip,
+            status: DoctorCheckStatusOutcome::Skip,
             message: "snapshot store has not been initialized yet".to_owned(),
             hint: Some("run `bak snap` to create the private snapshot store".to_owned()),
         }
     } else if mode == "0700" || mode == "user-sid-dacl" {
-        DoctorCheckWire {
+        DoctorCheckOutcome {
             id: "store-permissions".to_owned(),
-            status: WireCheckStatus::Pass,
+            status: DoctorCheckStatusOutcome::Pass,
             message: format!("snapshot store directory permissions are restricted ({mode})"),
             hint: None,
         }
     } else if mode == "dacl-present-unverified" {
         let msg = "snapshot store directory DACL is unprotected or grants broader access than the current user SID (dacl-present-unverified)".to_owned();
         warnings.push(msg.clone());
-        DoctorCheckWire {
+        DoctorCheckOutcome {
             id: "store-permissions".to_owned(),
-            status: WireCheckStatus::Warn,
+            status: DoctorCheckStatusOutcome::Warn,
             message: msg,
             hint: Some(
                 "restrict store directory ACLs with `icacls` so only your user SID has access with inheritance disabled"
@@ -399,16 +397,16 @@ pub(crate) fn build_store_permissions_check(
     } else {
         let msg = format!("snapshot store directory mode is {mode} (expected 0700)");
         warnings.push(msg.clone());
-        DoctorCheckWire {
+        DoctorCheckOutcome {
             id: "store-permissions".to_owned(),
-            status: WireCheckStatus::Warn,
+            status: DoctorCheckStatusOutcome::Warn,
             message: msg,
             hint: Some("run `chmod 700` on the snapshot store directory".to_owned()),
         }
     }
 }
 
-fn inspect_scheduler_outcome(
+pub(crate) fn inspect_scheduler_outcome(
     ctx: &AppContext,
     now_unix: i64,
     warnings: &mut Vec<String>,
@@ -435,13 +433,13 @@ fn inspect_scheduler_outcome(
 }
 
 pub(crate) fn build_scheduler_doctor_check(
-    sched: &SchedulerWire,
+    sched: &SchedulerStatusOutcome,
     sched_disabled: bool,
-) -> DoctorCheckWire {
+) -> DoctorCheckOutcome {
     if !sched.installed {
-        DoctorCheckWire {
+        DoctorCheckOutcome {
             id: "scheduler-heartbeat".to_owned(),
-            status: WireCheckStatus::Skip,
+            status: DoctorCheckStatusOutcome::Skip,
             message: "native background scheduler is not installed".to_owned(),
             hint: Some(
                 "run `bak schedule install --interval 15m` to enable automatic snapshots"
@@ -449,9 +447,9 @@ pub(crate) fn build_scheduler_doctor_check(
             ),
         }
     } else if sched_disabled {
-        DoctorCheckWire {
+        DoctorCheckOutcome {
             id: "scheduler-heartbeat".to_owned(),
-            status: WireCheckStatus::Warn,
+            status: DoctorCheckStatusOutcome::Warn,
             message: "native scheduler is installed but disabled".to_owned(),
             hint: Some(
                 "run `bak schedule install` or enable the scheduler unit to resume automatic snapshots"
@@ -459,28 +457,20 @@ pub(crate) fn build_scheduler_doctor_check(
             ),
         }
     } else if sched.stale {
-        DoctorCheckWire {
+        DoctorCheckOutcome {
             id: "scheduler-heartbeat".to_owned(),
-            status: WireCheckStatus::Warn,
+            status: DoctorCheckStatusOutcome::Warn,
             message: "native scheduler heartbeat is overdue".to_owned(),
             hint: Some("check `bak schedule status` or run `bak snap`".to_owned()),
         }
     } else {
-        DoctorCheckWire {
+        DoctorCheckOutcome {
             id: "scheduler-heartbeat".to_owned(),
-            status: WireCheckStatus::Pass,
+            status: DoctorCheckStatusOutcome::Pass,
             message: "native scheduler is installed and healthy".to_owned(),
             hint: None,
         }
     }
-}
-
-pub(crate) fn inspect_scheduler_wire(
-    ctx: &AppContext,
-    now_unix: i64,
-    warnings: &mut Vec<String>,
-) -> SchedulerWire {
-    scheduler_outcome_to_wire(inspect_scheduler_outcome(ctx, now_unix, warnings))
 }
 
 pub(crate) fn build_scheduler_outcome(

@@ -1,15 +1,37 @@
 //! Wire-v1 adapters converting plain use-case outcomes into CLI JSON DTOs.
 
 use super::{
-    DiffOutcome, DiffStatusOutcome, ListOutcome, RestoreActionOutcome, RestoreOutcome,
-    RestorePhaseOutcome, SchedulerBackendOutcome, SchedulerStatusOutcome, SnapOutcome,
-    StatusOutcome, StatusStateOutcome,
+    ConfigOutcome, DiffOutcome, DiffStatusOutcome, DoctorCheckOutcome, DoctorCheckStatusOutcome,
+    DoctorOutcome, ExportOutcome, HookInfoOutcome, HookSnippetOutcome, ImportOutcome, ListOutcome,
+    RestoreActionOutcome, RestoreOutcome, RestorePhaseOutcome, ScheduleOutcome,
+    SchedulerBackendOutcome, SchedulerStatusOutcome, SnapOutcome, StatusOutcome,
+    StatusStateOutcome,
 };
 use crate::wire::{
-    DiffData, FileDiffWire, LastSnapshotWire, ListData, RestoreData, RestoreFileWire,
-    SchedulerWire, SecurityWire, SnapData, SnapshotSummaryWire, StatusData, WireDiffStatus,
+    BrokenSymlinkWire, ConfigData, DiffData, DoctorCheckWire, DoctorData, ExportData, FileDiffWire,
+    HookDecision, HookInfoData, HookSnippetWire, ImportData, ImportFileWire, LastSnapshotWire,
+    ListData, OmarchyExclusionsWire, RestoreData, RestoreFileWire, ScheduleData, SchedulerWire,
+    SecurityWire, SnapData, SnapshotSummaryWire, StatusData, WireCheckStatus, WireDiffStatus,
     WireRestoreAction, WireRestorePhase, WireSchedulerBackend, WireStatusState,
 };
+
+pub(crate) const fn scheduler_backend_to_wire(
+    backend: SchedulerBackendOutcome,
+) -> WireSchedulerBackend {
+    match backend {
+        SchedulerBackendOutcome::SystemdUser => WireSchedulerBackend::SystemdUser,
+        SchedulerBackendOutcome::Launchd => WireSchedulerBackend::Launchd,
+        SchedulerBackendOutcome::TaskScheduler => WireSchedulerBackend::TaskScheduler,
+        SchedulerBackendOutcome::None => WireSchedulerBackend::None,
+    }
+}
+
+pub(crate) const fn restore_phase_to_wire(phase: RestorePhaseOutcome) -> WireRestorePhase {
+    match phase {
+        RestorePhaseOutcome::Preview => WireRestorePhase::Preview,
+        RestorePhaseOutcome::Applied => WireRestorePhase::Applied,
+    }
+}
 
 pub(crate) fn status_outcome_to_wire(outcome: StatusOutcome) -> StatusData {
     StatusData {
@@ -41,12 +63,7 @@ pub(crate) fn status_outcome_to_wire(outcome: StatusOutcome) -> StatusData {
 pub(crate) fn scheduler_outcome_to_wire(outcome: SchedulerStatusOutcome) -> SchedulerWire {
     SchedulerWire {
         installed: outcome.installed,
-        backend: match outcome.backend {
-            SchedulerBackendOutcome::SystemdUser => WireSchedulerBackend::SystemdUser,
-            SchedulerBackendOutcome::Launchd => WireSchedulerBackend::Launchd,
-            SchedulerBackendOutcome::TaskScheduler => WireSchedulerBackend::TaskScheduler,
-            SchedulerBackendOutcome::None => WireSchedulerBackend::None,
-        },
+        backend: scheduler_backend_to_wire(outcome.backend),
         interval_seconds: outcome.interval_seconds,
         last_run_at: outcome.last_run_at,
         stale: outcome.stale,
@@ -131,10 +148,7 @@ pub(crate) const fn restore_action_to_wire(action: RestoreActionOutcome) -> Wire
 
 pub(crate) fn restore_outcome_to_wire(outcome: RestoreOutcome) -> RestoreData {
     RestoreData {
-        phase: match outcome.phase {
-            RestorePhaseOutcome::Preview => WireRestorePhase::Preview,
-            RestorePhaseOutcome::Applied => WireRestorePhase::Applied,
-        },
+        phase: restore_phase_to_wire(outcome.phase),
         target_snapshot_id: outcome.target_snapshot_id,
         confirm_token: outcome.confirm_token,
         expires_at: outcome.expires_at,
@@ -151,5 +165,142 @@ pub(crate) fn restore_outcome_to_wire(outcome: RestoreOutcome) -> RestoreData {
             })
             .collect(),
         warnings: outcome.warnings,
+    }
+}
+
+pub(crate) fn export_outcome_to_wire(outcome: ExportOutcome) -> ExportData {
+    ExportData {
+        mode: outcome.mode,
+        snapshot_id: outcome.snapshot_id,
+        dry_run: outcome.dry_run,
+        entry_count: outcome.entry_count,
+        plaintext_bytes: outcome.plaintext_bytes,
+        ciphertext_bytes: outcome.ciphertext_bytes,
+        contains_credentials: outcome.contains_credentials,
+        skipped_credential_count: outcome.skipped_credential_count,
+        bundle_filename: outcome.bundle_filename,
+        bundle_sha256: outcome.bundle_sha256,
+        checksum_file_written: outcome.checksum_file_written,
+    }
+}
+
+pub(crate) fn import_outcome_to_wire(outcome: ImportOutcome) -> ImportData {
+    ImportData {
+        phase: restore_phase_to_wire(outcome.phase),
+        target_snapshot_id: outcome.target_snapshot_id,
+        confirm_token: outcome.confirm_token,
+        expires_at: outcome.expires_at,
+        safety_snapshot_id: outcome.safety_snapshot_id,
+        restored_count: outcome.restored_count,
+        skipped_credential_count: outcome.skipped_credential_count,
+        files: outcome
+            .files
+            .into_iter()
+            .map(|f| ImportFileWire {
+                path: f.path,
+                action: restore_action_to_wire(f.action),
+                is_credential: f.is_credential,
+                mapped_target: f.mapped_target,
+            })
+            .collect(),
+        warnings: outcome.warnings,
+        source_platform: outcome.source_platform,
+        target_platform: outcome.target_platform,
+        filtered_agents: outcome.filtered_agents,
+    }
+}
+
+fn doctor_check_to_wire(check: DoctorCheckOutcome) -> DoctorCheckWire {
+    DoctorCheckWire {
+        id: check.id,
+        status: match check.status {
+            DoctorCheckStatusOutcome::Pass => WireCheckStatus::Pass,
+            DoctorCheckStatusOutcome::Warn => WireCheckStatus::Warn,
+            DoctorCheckStatusOutcome::Fail => WireCheckStatus::Fail,
+            DoctorCheckStatusOutcome::Skip => WireCheckStatus::Skip,
+        },
+        message: check.message,
+        hint: check.hint,
+    }
+}
+
+pub(crate) fn doctor_outcome_to_wire(outcome: DoctorOutcome) -> DoctorData {
+    DoctorData {
+        healthy: outcome.healthy,
+        checks: outcome
+            .checks
+            .into_iter()
+            .map(doctor_check_to_wire)
+            .collect(),
+        v1_detected_read_only: outcome.v1_detected_read_only,
+        omarchy_exclusions: OmarchyExclusionsWire {
+            detected: outcome.omarchy_exclusions.detected,
+            skipped_symlink_count: outcome.omarchy_exclusions.skipped_symlink_count,
+            account_store_excluded: outcome.omarchy_exclusions.account_store_excluded,
+            rules: outcome.omarchy_exclusions.rules,
+        },
+        broken_symlinks: outcome
+            .broken_symlinks
+            .into_iter()
+            .map(|s| BrokenSymlinkWire {
+                path: s.path,
+                agent: s.agent,
+                reason: s.reason,
+            })
+            .collect(),
+        include_credentials: outcome.include_credentials,
+        include_credentials_enabled_at: outcome.include_credentials_enabled_at,
+    }
+}
+
+pub(crate) fn schedule_outcome_to_wire(outcome: ScheduleOutcome) -> ScheduleData {
+    ScheduleData {
+        action: outcome.action,
+        profile: outcome.profile,
+        backend: scheduler_backend_to_wire(outcome.backend),
+        installed: outcome.installed,
+        enabled: outcome.enabled,
+        interval_seconds: outcome.interval_seconds,
+    }
+}
+
+pub(crate) fn hook_snippet_outcome_to_wire(snippet: HookSnippetOutcome) -> HookSnippetWire {
+    HookSnippetWire {
+        agent: snippet.agent,
+        target_path: snippet.target_path,
+        snippet: snippet.snippet,
+    }
+}
+
+pub(crate) fn hook_info_outcome_to_wire(outcome: HookInfoOutcome) -> HookInfoData {
+    HookInfoData {
+        action: outcome.action,
+        debounce_seconds: outcome.debounce_seconds,
+        volatile_debounce_seconds: outcome.volatile_debounce_seconds,
+        snippets: outcome
+            .snippets
+            .into_iter()
+            .map(hook_snippet_outcome_to_wire)
+            .collect(),
+    }
+}
+
+pub(crate) fn hook_decision_to_wire(
+    decision: &'static str,
+    reason: Option<String>,
+) -> HookDecision {
+    HookDecision { decision, reason }
+}
+
+pub(crate) fn config_outcome_to_wire(outcome: ConfigOutcome) -> ConfigData {
+    ConfigData {
+        action: outcome.action,
+        include_credentials: outcome.include_credentials,
+        include_credentials_enabled_at: outcome.include_credentials_enabled_at,
+        debounce_seconds: outcome.debounce_seconds,
+        volatile_debounce_seconds: outcome.volatile_debounce_seconds,
+        symlink_policy: outcome.symlink_policy,
+        key: outcome.key,
+        value: outcome.value,
     }
 }

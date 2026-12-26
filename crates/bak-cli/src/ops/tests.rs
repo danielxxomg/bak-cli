@@ -17,7 +17,7 @@ use bak_os::{EnvPaths, OsFs};
 use zeroize::Zeroizing;
 
 use crate::app::{AppContext, SchedulerMeta};
-use crate::wire::{ErrorCode, WireCheckStatus};
+use crate::wire::ErrorCode;
 
 use std::fs;
 
@@ -120,8 +120,8 @@ fn quiet_scheduled_snap_should_update_heartbeat_and_clear_stale() {
             .iter()
             .any(|w| w.contains("scheduler heartbeat is overdue"))
     );
-    let doctor_before = build_scheduler_doctor_check(&scheduler_outcome_to_wire(before), false);
-    assert_eq!(doctor_before.status, WireCheckStatus::Warn);
+    let doctor_before = build_scheduler_doctor_check(&before, false);
+    assert_eq!(doctor_before.status, DoctorCheckStatusOutcome::Warn);
     assert!(doctor_before.message.contains("heartbeat is overdue"));
 
     let second = use_case_snap(
@@ -162,8 +162,8 @@ fn quiet_scheduled_snap_should_update_heartbeat_and_clear_stale() {
             .iter()
             .any(|w| w.contains("scheduler heartbeat is overdue"))
     );
-    let doctor_after = build_scheduler_doctor_check(&scheduler_outcome_to_wire(after), false);
-    assert_eq!(doctor_after.status, WireCheckStatus::Pass);
+    let doctor_after = build_scheduler_doctor_check(&after, false);
+    assert_eq!(doctor_after.status, DoctorCheckStatusOutcome::Pass);
     assert!(doctor_after.message.contains("healthy"));
 }
 
@@ -191,7 +191,7 @@ fn use_case_diff_should_block_show_secrets_when_non_interactive() {
 fn doctor_store_permissions_should_pass_for_user_sid_dacl() {
     let mut warnings = Vec::new();
     let check = build_store_permissions_check(true, "user-sid-dacl", &mut warnings);
-    assert_eq!(check.status, WireCheckStatus::Pass);
+    assert_eq!(check.status, DoctorCheckStatusOutcome::Pass);
     assert!(check.message.contains("user-sid-dacl"));
     assert!(check.hint.is_none());
     assert_eq!(warnings, Vec::<String>::new());
@@ -201,7 +201,7 @@ fn doctor_store_permissions_should_pass_for_user_sid_dacl() {
 fn doctor_store_permissions_should_warn_with_icacls_for_dacl_present_unverified() {
     let mut warnings = Vec::new();
     let check = build_store_permissions_check(true, "dacl-present-unverified", &mut warnings);
-    assert_eq!(check.status, WireCheckStatus::Warn);
+    assert_eq!(check.status, DoctorCheckStatusOutcome::Warn);
     assert!(check.message.contains("dacl-present-unverified"));
     assert!(
         check
@@ -216,7 +216,7 @@ fn doctor_store_permissions_should_warn_with_icacls_for_dacl_present_unverified(
 fn doctor_store_permissions_should_warn_for_unknown_mode() {
     let mut warnings = Vec::new();
     let check = build_store_permissions_check(true, "unknown", &mut warnings);
-    assert_eq!(check.status, WireCheckStatus::Warn);
+    assert_eq!(check.status, DoctorCheckStatusOutcome::Warn);
     assert!(check.message.contains("unknown"));
     assert_eq!(warnings.len(), 1);
 }

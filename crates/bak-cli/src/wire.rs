@@ -929,15 +929,6 @@ pub(crate) struct CommandOutput<T> {
 }
 
 impl<T> CommandOutput<T> {
-    /// Wraps `data` with zero warnings.
-    #[must_use]
-    pub(crate) const fn new(data: T) -> Self {
-        Self {
-            data,
-            warnings: Vec::new(),
-        }
-    }
-
     /// Wraps `data` with explicit warnings.
     #[must_use]
     pub(crate) const fn with_warnings(data: T, warnings: Vec<String>) -> Self {
