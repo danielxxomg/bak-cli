@@ -349,7 +349,7 @@ fn apply_targets_with_fs_should_skip_unchanged_regular_files_and_not_count_them(
     )
     .unwrap();
     assert_eq!(applied, 1);
-    assert!(warnings.is_empty());
+    assert_eq!(warnings, Vec::<String>::new());
     assert_eq!(mem.read_file(&root, &changed_rel).unwrap(), new_bytes);
     assert_eq!(mem.read_file(&root, &unchanged_rel).unwrap(), same_bytes);
 }
