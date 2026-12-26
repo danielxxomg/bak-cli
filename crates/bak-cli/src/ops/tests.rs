@@ -659,6 +659,55 @@ fn symlink_policy_copy_content_should_skip_credentials_chains_and_untracked_targ
 }
 
 #[test]
+fn macos_opencode_legacy_prefix_maps_to_override_and_kilo_copy_source_stays_authored_only() {
+    use crate::collect::{agent_for_path, is_allowed_live_copy_source, resolve_live_location};
+
+    let mac_paths = EnvPaths::from_env_map(
+        bak_core::OsPlatform::MacOs,
+        &[("HOME".to_owned(), "/Users/u".to_owned())],
+    )
+    .unwrap();
+    let legacy = CanonicalRelPath::parse("opencode/opencode.json").unwrap();
+    let modern = CanonicalRelPath::parse(".config/opencode/opencode.json").unwrap();
+    let override_env = vec![("OPENCODE_CONFIG_DIR".to_owned(), "/custom/oc".to_owned())];
+
+    let legacy_override = resolve_live_location(&mac_paths, &override_env, &legacy).unwrap();
+    assert_eq!(legacy_override.base_dir, std::path::Path::new("/custom/oc"));
+    assert_eq!(legacy_override.rel_path.as_str(), "opencode.json");
+
+    let modern_override = resolve_live_location(&mac_paths, &override_env, &modern).unwrap();
+    assert_eq!(modern_override.base_dir, std::path::Path::new("/custom/oc"));
+    assert_eq!(modern_override.rel_path.as_str(), "opencode.json");
+
+    let legacy_default = resolve_live_location(&mac_paths, &[], &legacy).unwrap();
+    assert_eq!(legacy_default.base_dir, std::path::Path::new("/Users/u"));
+    assert_eq!(
+        legacy_default.rel_path.as_str(),
+        ".config/opencode/opencode.json"
+    );
+
+    let linux_paths = EnvPaths::from_env_map(
+        bak_core::OsPlatform::Linux,
+        &[("HOME".to_owned(), "/home/u".to_owned())],
+    )
+    .unwrap();
+    let linux_legacy = resolve_live_location(&linux_paths, &[], &legacy).unwrap();
+    assert_eq!(linux_legacy.base_dir, std::path::Path::new("/home/u"));
+    assert_eq!(linux_legacy.rel_path.as_str(), "opencode/opencode.json");
+
+    let kilo_rule = CanonicalRelPath::parse(".kilo/rules/team.md").unwrap();
+    let kilo_cfg = CanonicalRelPath::parse(".kilo/kilo.jsonc").unwrap();
+    let kilo_unlisted = CanonicalRelPath::parse(".kilo/notes.txt").unwrap();
+    let kilo_skip = CanonicalRelPath::parse(".kilo/rules/node_modules/pkg.js").unwrap();
+    assert_eq!(agent_for_path(&kilo_rule), Some("kilocode"));
+    assert_eq!(agent_for_path(&kilo_unlisted), Some("kilocode"));
+    assert!(is_allowed_live_copy_source(&kilo_rule));
+    assert!(is_allowed_live_copy_source(&kilo_cfg));
+    assert!(!is_allowed_live_copy_source(&kilo_unlisted));
+    assert!(!is_allowed_live_copy_source(&kilo_skip));
+}
+
+#[test]
 fn unsupported_symlinks_should_fallback_or_skip_without_rolling_back_or_deleting_existing() {
     let temp = TempDir::new().unwrap();
     let ctx = test_ctx(&temp);

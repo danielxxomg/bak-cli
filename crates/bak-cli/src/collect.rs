@@ -231,24 +231,84 @@ pub(crate) fn agent_for_path(canonical_path: &CanonicalRelPath) -> Option<&'stat
     None
 }
 
+/// Returns `true` when `canonical_path` is permitted as a live symlink copy-content source.
+///
+/// Kept independent from [`agent_for_path`] so attribution labels do not broaden live read access
+/// beyond authored backup surfaces (for `.kilo/`, only `kilocode` authored includes outside
+/// hard skips are allowed).
+#[must_use]
+pub(crate) fn is_allowed_live_copy_source(canonical_path: &CanonicalRelPath) -> bool {
+    let key = canonical_path.case_fold_key();
+    let s = key.as_str();
+    if let Some(rel) = s.strip_prefix(".kilo/") {
+        return matches_harness_authored("kilocode", rel);
+    }
+    agent_for_path(canonical_path).is_some()
+}
+
+fn matches_harness_authored(harness_id: &str, rel: &str) -> bool {
+    let Some(spec) = bak_core::agents::find_harness(harness_id) else {
+        return false;
+    };
+    let skipped = spec.hard_skips.iter().any(|skip| {
+        if let Some(dir) = skip.strip_suffix('/') {
+            rel.split('/').any(|seg| seg == dir)
+        } else {
+            rel == *skip
+        }
+    });
+    if skipped {
+        return false;
+    }
+    spec.authored_includes.iter().any(|inc| {
+        if let Some(dir) = inc.strip_suffix('/') {
+            rel.starts_with(inc) && rel.len() > dir.len() + 1
+        } else {
+            rel == *inc
+        }
+    })
+}
+
+fn matching_canonical_prefix(
+    platform: OsPlatform,
+    root: &MappedRoot,
+    folded_canonical_path: &str,
+) -> Option<String> {
+    let primary = root.canonical_prefix.to_lowercase();
+    if folded_canonical_path.starts_with(&format!("{primary}/")) {
+        return Some(root.canonical_prefix.clone());
+    }
+    // Pre-fix macOS builds stored external OPENCODE_CONFIG_DIR overrides under `opencode/`.
+    if platform == OsPlatform::MacOs
+        && root.agent == "opencode"
+        && primary == ".config/opencode"
+        && folded_canonical_path.starts_with("opencode/")
+    {
+        return Some("opencode".to_owned());
+    }
+    None
+}
+
 fn best_mapped_root(
     paths: &EnvPaths,
     env_overrides: &[(String, String)],
     canonical_path: &CanonicalRelPath,
-) -> Option<MappedRoot> {
+) -> Option<(MappedRoot, String)> {
     let key = canonical_path.case_fold_key();
-    let mut best: Option<(usize, MappedRoot)> = None;
+    let mut best: Option<(usize, MappedRoot, String)> = None;
     for root in mapped_roots(paths, env_overrides) {
-        let prefix = root.canonical_prefix.to_lowercase();
-        let prefix_with_slash = format!("{prefix}/");
-        if key.as_str().starts_with(&prefix_with_slash) {
-            let score = prefix.len();
-            if best.as_ref().is_none_or(|(best_len, _)| score > *best_len) {
-                best = Some((score, root));
+        if let Some(matched_prefix) = matching_canonical_prefix(paths.platform, &root, key.as_str())
+        {
+            let score = matched_prefix.len();
+            if best
+                .as_ref()
+                .is_none_or(|(best_len, _, _)| score > *best_len)
+            {
+                best = Some((score, root, matched_prefix));
             }
         }
     }
-    best.map(|(_, root)| root)
+    best.map(|(_, root, matched_prefix)| (root, matched_prefix))
 }
 
 /// Returns the owning agent harness ID for `canonical_path` independent of destination overrides,
@@ -259,8 +319,9 @@ pub(crate) fn agent_for_canonical_path(
     env_overrides: &[(String, String)],
     canonical_path: &CanonicalRelPath,
 ) -> Option<&'static str> {
-    agent_for_path(canonical_path)
-        .or_else(|| best_mapped_root(paths, env_overrides, canonical_path).map(|root| root.agent))
+    agent_for_path(canonical_path).or_else(|| {
+        best_mapped_root(paths, env_overrides, canonical_path).map(|(root, _)| root.agent)
+    })
 }
 
 /// Formats a redacted placeholder remap target (`{{HOME}}/...`, `{{CONFIG}}/...`, `{{DATA}}/...`)
@@ -299,9 +360,8 @@ pub(crate) fn resolve_live_location(
         });
     }
 
-    if let Some(root) = best_mapped_root(paths, env_overrides, canonical_path) {
-        let suffix =
-            strip_prefix_case_insensitive(canonical_path.as_str(), &root.canonical_prefix)?;
+    if let Some((root, matched_prefix)) = best_mapped_root(paths, env_overrides, canonical_path) {
+        let suffix = strip_prefix_case_insensitive(canonical_path.as_str(), &matched_prefix)?;
         let physical_rel_str = if root.rel_base.is_empty() {
             suffix.to_owned()
         } else {
