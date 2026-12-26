@@ -1008,3 +1008,50 @@ fn bare_bak_should_print_help_and_exit_zero() {
     );
     assert!(out.stderr.is_empty(), "expected empty stderr");
 }
+
+#[test]
+fn scheduled_if_changed_snap_should_update_scheduler_heartbeat() {
+    let env = IsolatedEnv::new();
+    env.write_opencode(r#"{"theme":"nord"}"#);
+
+    let first = env
+        .cmd()
+        .args(["snap", "--if-changed", "--reason", "scheduled", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(first.status.code(), Some(0));
+    let first_json = parse_json(&first.stdout);
+    assert_envelope(&first_json, "snap", true);
+    assert_eq!(first_json["data"]["created"], true);
+
+    let meta_path = env.store_dir.join("state").join("scheduler.json");
+    let stale_ts = 1_000_000_000i64;
+    fs::write(
+        &meta_path,
+        format!(r#"{{"interval_seconds":900,"last_run_unix":{stale_ts}}}"#),
+    )
+    .unwrap();
+
+    let second = env
+        .cmd()
+        .args(["snap", "--if-changed", "--reason", "scheduled", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(second.status.code(), Some(0));
+    let second_json = parse_json(&second.stdout);
+    assert_envelope(&second_json, "snap", true);
+    assert_eq!(second_json["data"]["created"], false);
+    assert_eq!(
+        second_json["data"]["snapshot_id"],
+        first_json["data"]["snapshot_id"]
+    );
+
+    let meta_after: Value = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+    assert_eq!(meta_after["interval_seconds"], 900);
+    assert!(
+        meta_after["last_run_unix"]
+            .as_i64()
+            .is_some_and(|ts| ts > stale_ts),
+        "expected last_run_unix > {stale_ts}, got {meta_after}"
+    );
+}

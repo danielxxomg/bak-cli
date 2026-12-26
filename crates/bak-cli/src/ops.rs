@@ -522,7 +522,8 @@ pub(crate) fn use_case_snap(
         },
     )?;
 
-    if reason == SnapshotReason::Scheduled && outcome.created {
+    // Record heartbeat on every scheduled run, including quiet `--if-changed` runs.
+    if reason == SnapshotReason::Scheduled {
         let mut meta = ctx.read_scheduler_meta().unwrap_or(SchedulerMeta {
             interval_seconds: None,
             last_run_unix: None,
@@ -1713,41 +1714,7 @@ pub(crate) fn run_doctor(ctx: &AppContext) -> CommandOutput<DoctorData> {
     let sched_disabled = warnings
         .iter()
         .any(|w| w == "scheduler is installed but disabled");
-    checks.push(if !sched.installed {
-        DoctorCheckWire {
-            id: "scheduler-heartbeat".to_owned(),
-            status: WireCheckStatus::Skip,
-            message: "native background scheduler is not installed".to_owned(),
-            hint: Some(
-                "run `bak schedule install --interval 15m` to enable automatic snapshots"
-                    .to_owned(),
-            ),
-        }
-    } else if sched_disabled {
-        DoctorCheckWire {
-            id: "scheduler-heartbeat".to_owned(),
-            status: WireCheckStatus::Warn,
-            message: "native scheduler is installed but disabled".to_owned(),
-            hint: Some(
-                "run `bak schedule install` or enable the scheduler unit to resume automatic snapshots"
-                    .to_owned(),
-            ),
-        }
-    } else if sched.stale {
-        DoctorCheckWire {
-            id: "scheduler-heartbeat".to_owned(),
-            status: WireCheckStatus::Warn,
-            message: "native scheduler heartbeat is overdue".to_owned(),
-            hint: Some("check `bak schedule status` or run `bak snap`".to_owned()),
-        }
-    } else {
-        DoctorCheckWire {
-            id: "scheduler-heartbeat".to_owned(),
-            status: WireCheckStatus::Pass,
-            message: "native scheduler is installed and healthy".to_owned(),
-            hint: None,
-        }
-    });
+    checks.push(build_scheduler_doctor_check(&sched, sched_disabled));
 
     let detected_agents = detect_tracked_agents(&ctx.paths);
     checks.push(DoctorCheckWire {
@@ -3673,6 +3640,44 @@ fn inspect_scheduler_outcome(
     )
 }
 
+fn build_scheduler_doctor_check(sched: &SchedulerWire, sched_disabled: bool) -> DoctorCheckWire {
+    if !sched.installed {
+        DoctorCheckWire {
+            id: "scheduler-heartbeat".to_owned(),
+            status: WireCheckStatus::Skip,
+            message: "native background scheduler is not installed".to_owned(),
+            hint: Some(
+                "run `bak schedule install --interval 15m` to enable automatic snapshots"
+                    .to_owned(),
+            ),
+        }
+    } else if sched_disabled {
+        DoctorCheckWire {
+            id: "scheduler-heartbeat".to_owned(),
+            status: WireCheckStatus::Warn,
+            message: "native scheduler is installed but disabled".to_owned(),
+            hint: Some(
+                "run `bak schedule install` or enable the scheduler unit to resume automatic snapshots"
+                    .to_owned(),
+            ),
+        }
+    } else if sched.stale {
+        DoctorCheckWire {
+            id: "scheduler-heartbeat".to_owned(),
+            status: WireCheckStatus::Warn,
+            message: "native scheduler heartbeat is overdue".to_owned(),
+            hint: Some("check `bak schedule status` or run `bak snap`".to_owned()),
+        }
+    } else {
+        DoctorCheckWire {
+            id: "scheduler-heartbeat".to_owned(),
+            status: WireCheckStatus::Pass,
+            message: "native scheduler is installed and healthy".to_owned(),
+            hint: None,
+        }
+    }
+}
+
 fn inspect_scheduler_wire(ctx: &AppContext, warnings: &mut Vec<String>) -> SchedulerWire {
     scheduler_outcome_to_wire(inspect_scheduler_outcome(ctx, warnings))
 }
@@ -4214,6 +4219,98 @@ mod tests {
         assert_eq!(outcome.interval_seconds, Some(900));
         assert!(!outcome.stale);
         assert!(warnings.iter().any(|w| w.contains("disabled")));
+    }
+
+    #[test]
+    fn quiet_scheduled_snap_should_update_heartbeat_and_clear_stale() {
+        let temp = TempDir::new().unwrap();
+        let ctx = test_ctx(&temp);
+        let opencode_dir = ctx.paths.config_root.join("opencode");
+        fs::create_dir_all(&opencode_dir).unwrap();
+        fs::write(opencode_dir.join("opencode.json"), r#"{"theme":"nord"}"#).unwrap();
+
+        let first = use_case_snap(
+            &ctx,
+            &SnapInput {
+                label: None,
+                reason: SnapshotReason::Scheduled,
+                if_changed: true,
+            },
+        )
+        .unwrap();
+        assert!(first.data.created);
+
+        let now = AppContext::now_unix();
+        let stale_ts = now - 3600;
+        ctx.write_scheduler_meta(&SchedulerMeta {
+            interval_seconds: Some(900),
+            last_run_unix: Some(stale_ts),
+        })
+        .unwrap();
+
+        let mut before_warnings = Vec::new();
+        let before = build_scheduler_outcome(
+            ScheduleStatus::Installed {
+                enabled: true,
+                interval: Some(ScheduleInterval::Minutes(15)),
+            },
+            SchedulerBackendOutcome::SystemdUser,
+            ctx.read_scheduler_meta().as_ref(),
+            now,
+            &mut before_warnings,
+        );
+        assert!(before.stale);
+        assert!(
+            before_warnings
+                .iter()
+                .any(|w| w.contains("scheduler heartbeat is overdue"))
+        );
+        let doctor_before =
+            build_scheduler_doctor_check(&scheduler_outcome_to_wire(before), false);
+        assert_eq!(doctor_before.status, WireCheckStatus::Warn);
+        assert!(doctor_before.message.contains("heartbeat is overdue"));
+
+        let second = use_case_snap(
+            &ctx,
+            &SnapInput {
+                label: None,
+                reason: SnapshotReason::Scheduled,
+                if_changed: true,
+            },
+        )
+        .unwrap();
+        assert!(!second.data.created);
+        assert_eq!(second.data.snapshot_id, first.data.snapshot_id);
+
+        let meta_after = ctx.read_scheduler_meta().unwrap();
+        assert_eq!(meta_after.interval_seconds, Some(900));
+        assert!(
+            meta_after.last_run_unix.is_some_and(|ts| ts >= now),
+            "expected updated last_run_unix >= {now}, got {:?}",
+            meta_after.last_run_unix
+        );
+
+        let mut after_warnings = Vec::new();
+        let after = build_scheduler_outcome(
+            ScheduleStatus::Installed {
+                enabled: true,
+                interval: Some(ScheduleInterval::Minutes(15)),
+            },
+            SchedulerBackendOutcome::SystemdUser,
+            Some(&meta_after),
+            AppContext::now_unix(),
+            &mut after_warnings,
+        );
+        assert!(!after.stale);
+        assert!(
+            !after_warnings
+                .iter()
+                .any(|w| w.contains("scheduler heartbeat is overdue"))
+        );
+        let doctor_after =
+            build_scheduler_doctor_check(&scheduler_outcome_to_wire(after), false);
+        assert_eq!(doctor_after.status, WireCheckStatus::Pass);
+        assert!(doctor_after.message.contains("healthy"));
     }
 
     #[test]
