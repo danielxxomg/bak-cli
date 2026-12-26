@@ -1062,15 +1062,144 @@ fn scheduled_if_changed_snap_should_update_scheduler_heartbeat() {
 }
 
 #[test]
-fn export_and_import_should_not_expose_passphrase_prompt() {
+fn export_and_import_should_expose_passphrase_prompt() {
     for sub in ["export", "import"] {
         let help = cleared_bak_cmd().args([sub, "--help"]).output().unwrap();
         assert_eq!(help.status.code(), Some(0));
         let stdout = String::from_utf8_lossy(&help.stdout);
         assert!(
-            !stdout.contains("--passphrase-prompt"),
-            "{sub} --help still advertises unimplemented --passphrase-prompt"
+            stdout.contains("--passphrase-prompt"),
+            "{sub} --help should advertise --passphrase-prompt"
         );
+    }
+}
+
+#[test]
+fn export_and_import_passphrase_prompt_non_tty_should_fail_cleanly() {
+    let env = IsolatedEnv::new();
+    env.write_opencode("{\"theme\":\"gruvbox\"}\n");
+    let bundle_path = env.temp.path().join("prompt-out.age");
+
+    // Non-TTY export --passphrase-prompt --json exits 2 with hint, writes no bundle or store.
+    let exp_json_out = env
+        .cmd()
+        .args(["export", "--out"])
+        .arg(&bundle_path)
+        .args(["--passphrase-prompt", "--json"])
+        .write_stdin("ignored\nignored\n")
+        .output()
+        .unwrap();
+    assert_eq!(exp_json_out.status.code(), Some(2));
+    let exp_json = parse_json(&exp_json_out.stdout);
+    assert_envelope(&exp_json, "export", false);
+    assert_eq!(exp_json["error"]["code"], "VALIDATION_ERROR");
+    assert!(
+        exp_json["error"]["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("--passphrase-stdin")),
+        "expected --passphrase-stdin hint, got {exp_json}"
+    );
+    assert!(
+        !bundle_path.exists(),
+        "non-TTY export --passphrase-prompt must not create output bundle"
+    );
+    assert!(
+        !env.store_dir.exists(),
+        "non-TTY export --passphrase-prompt must not create store directory"
+    );
+
+    // Non-TTY export human mode reports error + hint on stderr and keeps stdout empty.
+    let exp_human = env
+        .cmd()
+        .args(["export", "--out"])
+        .arg(&bundle_path)
+        .arg("--passphrase-prompt")
+        .write_stdin("ignored\n")
+        .output()
+        .unwrap();
+    assert_eq!(exp_human.status.code(), Some(2));
+    assert_eq!(exp_human.stdout, [] as [u8; 0]);
+    assert!(String::from_utf8_lossy(&exp_human.stderr).contains("--passphrase-stdin"));
+    assert!(!bundle_path.exists());
+
+    // Non-TTY import --passphrase-prompt --json exits 2 with hint.
+    let dummy_bundle = env.temp.path().join("dummy.age");
+    fs::write(&dummy_bundle, b"placeholder").unwrap();
+    let imp_out = env
+        .cmd()
+        .arg("import")
+        .arg(&dummy_bundle)
+        .args(["--passphrase-prompt", "--dry-run", "--json"])
+        .write_stdin("ignored\n")
+        .output()
+        .unwrap();
+    assert_eq!(imp_out.status.code(), Some(2));
+    let imp_json = parse_json(&imp_out.stdout);
+    assert_envelope(&imp_json, "import", false);
+    assert_eq!(imp_json["error"]["code"], "VALIDATION_ERROR");
+    assert!(
+        imp_json["error"]["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("--passphrase-stdin"))
+    );
+}
+
+#[test]
+fn export_and_import_passphrase_prompt_conflicts_exit_2() {
+    let env = IsolatedEnv::new();
+    let out_file = env.temp.path().join("conflict.age");
+    let id_file = env.temp.path().join("id.txt");
+    fs::write(&id_file, b"placeholder").unwrap();
+
+    for args in [
+        vec![
+            "export",
+            "--out",
+            out_file.to_str().unwrap(),
+            "--passphrase-prompt",
+            "--passphrase-stdin",
+        ],
+        vec![
+            "export",
+            "--out",
+            out_file.to_str().unwrap(),
+            "--passphrase-prompt",
+            "--recipient",
+            "age1pq1placeholder",
+        ],
+        vec![
+            "export",
+            "--out",
+            out_file.to_str().unwrap(),
+            "--passphrase-prompt",
+            "--plain-dir",
+        ],
+        vec![
+            "import",
+            out_file.to_str().unwrap(),
+            "--passphrase-prompt",
+            "--passphrase-stdin",
+        ],
+        vec![
+            "import",
+            out_file.to_str().unwrap(),
+            "--passphrase-prompt",
+            "--identity",
+            id_file.to_str().unwrap(),
+        ],
+    ] {
+        let out = env.cmd().args(&args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for conflicting args {args:?}, got stderr={stderr}"
+        );
+        assert!(
+            stderr.contains("cannot be used with"),
+            "expected conflict error for {args:?}, got stderr={stderr}"
+        );
+        assert!(!out_file.exists());
     }
 }
 

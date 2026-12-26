@@ -41,7 +41,7 @@ pub(crate) use wire_map::{
 };
 
 pub(crate) const MAX_HOOK_STDIN_BYTES: usize = 256 * 1024;
-pub(crate) const MAX_PASSPHRASE_BYTES: usize = 4096;
+pub(crate) use bak_os::MAX_PASSPHRASE_BYTES;
 pub(crate) const MAX_LIST_LIMIT: u32 = 200;
 pub(crate) const MAX_DIFF_LINES: u32 = 200;
 pub(crate) const MAX_LABEL_CHARS: usize = 128;
