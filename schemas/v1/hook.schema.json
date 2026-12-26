@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/hook.schema.json",
+  "title": "bak hook --json response",
+  "description": "Wire contract for `bak hook <install|status> --json` (event hooks `pre-edit`/`post-edit` emit minimal `{decision, reason?}` JSON directly on stdout).",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "hook"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "snippet": {
+      "type": "object",
+      "required": [
+        "agent",
+        "target_path",
+        "snippet"
+      ],
+      "properties": {
+        "agent": {
+          "type": "string",
+          "enum": [
+            "claude",
+            "opencode",
+            "codex",
+            "gemini"
+          ]
+        },
+        "target_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "snippet": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "action",
+        "debounce_seconds",
+        "volatile_debounce_seconds",
+        "snippets"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "install",
+            "status"
+          ]
+        },
+        "debounce_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "volatile_debounce_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snippets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/snippet"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

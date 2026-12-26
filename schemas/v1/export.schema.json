@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/export.schema.json",
+  "title": "bak export --json response",
+  "description": "Wire contract for `bak export --json` (omitted from MCP by IDPI policy).",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "export"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "snapshotId": {
+      "type": "string",
+      "pattern": "^snap_[0-9]{8}T[0-9]{6}Z_[0-9a-f]{8}$"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "mode",
+        "snapshot_id",
+        "dry_run",
+        "entry_count",
+        "plaintext_bytes",
+        "ciphertext_bytes",
+        "contains_credentials",
+        "skipped_credential_count"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "age",
+            "plain-dir"
+          ]
+        },
+        "snapshot_id": {
+          "$ref": "#/$defs/snapshotId"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "entry_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "plaintext_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ciphertext_bytes": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 0
+            }
+          ]
+        },
+        "contains_credentials": {
+          "type": "boolean"
+        },
+        "skipped_credential_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

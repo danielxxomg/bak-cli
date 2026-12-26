@@ -1073,3 +1073,49 @@ fn export_and_import_should_not_expose_passphrase_prompt() {
         );
     }
 }
+
+#[test]
+fn wire_v1_new_schemas_should_match_live_json_keys() {
+    let env = IsolatedEnv::new();
+    let schema_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/v1");
+
+    for name in ["export", "import", "schedule", "hook", "config"] {
+        let raw = fs::read_to_string(schema_root.join(format!("{name}.schema.json"))).unwrap();
+        let schema: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            schema["$schema"],
+            "https://json-schema.org/draft/2020-12/schema"
+        );
+        assert_eq!(schema["properties"]["command"]["const"], name);
+    }
+
+    for (name, args) in [
+        ("config", vec!["config", "show", "--json"]),
+        ("hook", vec!["hook", "status", "--json"]),
+        ("schedule", vec!["schedule", "status", "--json"]),
+    ] {
+        let out = env.cmd().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name} exited non-zero");
+        let payload = parse_json(&out.stdout);
+        assert_envelope(&payload, name, true);
+
+        let schema: Value = serde_json::from_str(
+            &fs::read_to_string(schema_root.join(format!("{name}.schema.json"))).unwrap(),
+        )
+        .unwrap();
+        let required = schema["$defs"]["data"]["required"].as_array().unwrap();
+        let data = payload["data"].as_object().unwrap();
+        for key in required {
+            assert!(
+                data.contains_key(key.as_str().unwrap()),
+                "{name} missing required key {key}"
+            );
+        }
+        assert_eq!(
+            data.len(),
+            required.len(),
+            "{name} emitted unexpected extra key: {:?}",
+            data.keys().collect::<Vec<_>>()
+        );
+    }
+}

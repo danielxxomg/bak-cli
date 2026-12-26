@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/schedule.schema.json",
+  "title": "bak schedule --json response",
+  "description": "Wire contract for `bak schedule <install|remove|status> --json` (omitted from MCP by persistence guard).",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "schedule"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "action",
+        "profile",
+        "backend",
+        "installed",
+        "enabled",
+        "interval_seconds"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "install",
+            "remove",
+            "status"
+          ]
+        },
+        "profile": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+        },
+        "backend": {
+          "type": "string",
+          "enum": [
+            "systemd-user",
+            "launchd",
+            "task-scheduler",
+            "none"
+          ]
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "interval_seconds": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

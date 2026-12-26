@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/danielxxomg/bak-cli/main/schemas/v1/import.schema.json",
+  "title": "bak import --json response",
+  "description": "Wire contract for `bak import --json` (omitted from MCP by IDPI policy). Payload matches `restore.schema.json#/$defs/data` with `command: \"import\"`.",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "command": {
+      "const": "import"
+    },
+    "data": {
+      "$ref": "restore.schema.json#/$defs/data"
+    },
+    "error": {
+      "type": "null"
+    }
+  }
+}
