@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-25
+
+Patch release addressing WinGet validation, scheduler heartbeat reporting, CAS durability verification, snapshot performance, and packaging/docs alignment.
+
+### Fixed
+
+- **Bare `bak` exits `0` (`5bcda3e`):** made the top-level subcommand optional in `crates/bak-cli/src/cli.rs` and printed help to stdout before loading `AppContext` in `crates/bak-cli/src/main.rs`, resolving WinGet `Validation-Executable-Error` (exit code `2`) in minimal environments.
+- **Scheduler heartbeat on quiet runs (`b83b1ca`):** `use_case_snap` now updates `state/scheduler.json` (`last_run_unix`) on every `SnapshotReason::Scheduled` run, including quiet `--if-changed` runs where `created == false`, preserving `interval_seconds` and clearing false `stale` / overdue warnings in `status` and `doctor`.
+- **CAS blob verification before dedup (`3bd43d7`):** `FlatCasStore::put_blob_inner` verifies existing blobs (minimum RFC 1952 gzip size, deflate magic header, bounded decompression, and byte equality against `raw`) before deduplicating, atomically repairing torn 0-byte, truncated, zero-filled, or tampered blobs with durable `write_atomic` while preserving `write_atomic_deferred` batch `syncfs` on normal writes.
+- **Snapshot performance & bounds (`440ed77`):** batched Linux CAS `syncfs` via `write_atomic_deferred`/`sync_root`, capped collected authored files at 10 MiB with warnings, and skipped `omarchy` `.git` directories.
+- **Windows proptest hygiene (`923786f`):** excluded Windows reserved device names in the `case_fold` proptest.
+
+### Changed
+
+- **CLI & packaging alignment (`7aeef5c`):** bumped `packaging/winget/*.yaml.in` schema from `1.10.0` to `1.28.0`, removed unimplemented `--passphrase-prompt` flags from `export` and `import` (plus their dead `UnsupportedOperation` branches), clarified `AGENTS.md` trait seams (`bak-core` vs `BakService` in `bak-mcp`) and error handling (no `anyhow`), and replaced the overstated architecture line in the `2.0.0` changelog entry.
+- **Release metadata:** bumped workspace version, internal crate path dependencies, `server.json`, and `Cargo.lock` to `2.0.1` without upgrading external dependencies.
+
 ## [2.0.0] - 2026-12-25
 
 First stable GA release of the `bak` v2 clean-slate Rust rewrite, promoted to GitHub Latest (legacy Go v1 is preserved at git tag `archive/v1.5.0-rc3`).
