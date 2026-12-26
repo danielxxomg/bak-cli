@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # 6 upstream crates (errno, etcetera, mio, socket2, tempfile, winapi-util)
+      # still cap at windows-sys 0.61; ignore 0.x minor/semver-major bumps until they move.
+      - dependency-name: "windows-sys"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
