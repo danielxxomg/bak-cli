@@ -15,7 +15,7 @@ mod wire;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use serde::Serialize;
 
 use crate::app::AppContext;
@@ -83,12 +83,19 @@ fn init_tracing() {
     reason = "top-level CLI subcommand dispatch table"
 )]
 fn dispatch(cli: Cli) -> ExitCode {
+    let Some(command) = cli.command else {
+        let mut out = io::stdout().lock();
+        let _ = Cli::command().write_help(&mut out);
+        let _ = writeln!(out);
+        return ExitCode::SUCCESS;
+    };
+
     let ctx = match AppContext::from_process() {
         Ok(ctx) => ctx,
         Err(err) => return emit_error("status", false, &err),
     };
 
-    match cli.command {
+    match command {
         Command::Version => {
             let _ = writeln!(io::stdout().lock(), "bak {}", bak_core::VERSION);
             ExitCode::SUCCESS

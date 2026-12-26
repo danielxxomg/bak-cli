@@ -14,9 +14,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
     disable_help_subcommand = false
 )]
 pub(crate) struct Cli {
-    /// Top-level command to execute.
+    /// Top-level command to execute (`None` prints help and exits `0`).
     #[command(subcommand)]
-    pub(crate) command: Command,
+    pub(crate) command: Option<Command>,
 }
 
 /// Top-level `bak` commands (10 verbs + 3 groups + `version`).

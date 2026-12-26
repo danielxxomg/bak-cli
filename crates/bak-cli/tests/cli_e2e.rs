@@ -987,3 +987,24 @@ fn snap_should_skip_oversized_authored_files_with_warning() {
         "expected oversized warning, got: {warnings:?}"
     );
 }
+
+#[test]
+fn bare_bak_should_print_help_and_exit_zero() {
+    let out = Command::cargo_bin("bak")
+        .unwrap()
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Usage: bak"),
+        "expected usage in stdout, got: {stdout:?}"
+    );
+    assert!(out.stderr.is_empty(), "expected empty stderr");
+}
