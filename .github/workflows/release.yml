@@ -153,13 +153,68 @@ jobs:
           toolchain: "1.100.1"
           targets: ${{ matrix.target }}
 
-      - name: Build release binary
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        with:
+          tool: cargo-auditable@0.7.8
+          fallback: none
+
+      - name: Build release binary (with SBOM)
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
         run: |
           set -euo pipefail
-          cargo build --release --locked -p bak-cli --target "$TARGET"
+          cargo auditable build --release --locked -p bak-cli --target "$TARGET"
+          ls -lh "target/${TARGET}/release/${BIN_NAME}"
+
+      - name: Verify Windows static CRT (no VCRUNTIME140.dll import)
+        if: matrix.archive_ext == 'zip'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          set -euo pipefail
+          python3 - "target/${TARGET}/release/${BIN_NAME}" <<'PY'
+          import struct, sys
+          raw = open(sys.argv[1], "rb").read()
+          assert raw[:2] == b"MZ", "not a PE executable"
+          pe_off = struct.unpack_from("<I", raw, 0x3C)[0]
+          assert raw[pe_off:pe_off + 4] == b"PE\x00\x00", "missing PE signature"
+          num_sections = struct.unpack_from("<H", raw, pe_off + 6)[0]
+          opt_size = struct.unpack_from("<H", raw, pe_off + 20)[0]
+          opt_off = pe_off + 24
+          magic = struct.unpack_from("<H", raw, opt_off)[0]
+          dd_off = opt_off + (112 if magic == 0x20B else 96)
+          import_rva, import_size = struct.unpack_from("<II", raw, dd_off + 8)
+          sec_off = opt_off + opt_size
+          sections = []
+          for i in range(num_sections):
+              off = sec_off + i * 40
+              vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", raw, off + 8)
+              sections.append((vaddr, max(vsize, rsize), rptr))
+          def rva_to_off(rva):
+              for vaddr, span, rptr in sections:
+                  if vaddr <= rva < vaddr + span:
+                      return rptr + (rva - vaddr)
+              raise RuntimeError(f"unmapped RVA {rva:#x}")
+          dlls = []
+          if import_rva and import_size:
+              cur = rva_to_off(import_rva)
+              while True:
+                  desc = struct.unpack_from("<5I", raw, cur)
+                  if not any(desc):
+                      break
+                  name_off = rva_to_off(desc[3])
+                  end = raw.index(b"\x00", name_off)
+                  dlls.append(raw[name_off:end].decode("ascii", "replace"))
+                  cur += 20
+          print("PE imports:", ", ".join(dlls))
+          bad = [d for d in dlls if "vcruntime" in d.lower()]
+          if bad:
+              raise SystemExit(f"forbidden dynamic VCRuntime import(s): {bad}")
+          PY
 
       - name: Package Unix archive
         if: matrix.archive_ext == 'tar.gz'
