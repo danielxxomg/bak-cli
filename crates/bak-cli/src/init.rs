@@ -217,9 +217,11 @@ mod tests {
         assert!(!out.data.store_ready);
         assert_eq!(out.data.scheduler_action, "skipped");
         assert!(!ctx.paths.store_dir.exists());
-        assert!(fake.calls().iter().all(|c| {
-            matches!(c, bak_os::test_util::SchedulerCall::Status { .. })
-        }));
+        assert!(
+            fake.calls()
+                .iter()
+                .all(|c| { matches!(c, bak_os::test_util::SchedulerCall::Status { .. }) })
+        );
         assert!(out.data.detected_agents.contains(&"claude".to_owned()));
         assert!(out.data.hook_snippets.iter().any(|s| s.agent == "claude"));
         assert!(out.data.mcp_snippet.contains("\"mcp\""));
