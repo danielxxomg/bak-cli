@@ -20,10 +20,10 @@ mcp = ["dep:bak-mcp"]
 ui = ["dep:ratatui", "dep:crossterm"]
 
 [dependencies]
-bak-cas = { version = "2.1.0", path = "../bak-cas" }
-bak-core = { version = "2.1.0", path = "../bak-core" }
-bak-mcp = { version = "2.1.0", path = "../bak-mcp", optional = true }
-bak-os = { version = "2.1.0", path = "../bak-os" }
+bak-cas = { version = "2.2.0", path = "../bak-cas" }
+bak-core = { version = "2.2.0", path = "../bak-core" }
+bak-mcp = { version = "2.2.0", path = "../bak-mcp", optional = true }
+bak-os = { version = "2.2.0", path = "../bak-os" }
 clap.workspace = true
 crossterm = { workspace = true, optional = true }
 ratatui = { workspace = true, optional = true }
@@ -35,7 +35,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
-bak-os = { version = "2.1.0", path = "../bak-os", features = ["test-util"] }
+bak-os = { version = "2.2.0", path = "../bak-os", features = ["test-util"] }
 insta.workspace = true
 predicates.workspace = true
 tempfile.workspace = true
