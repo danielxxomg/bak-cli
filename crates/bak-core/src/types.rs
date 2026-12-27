@@ -1023,6 +1023,7 @@ mod tests {
             prefix in "[a-z0-9_]{1,8}",
             suffix in "[a-z0-9_]{1,8}",
         ) {
+            prop_assume!(!is_windows_reserved_name(&prefix) && !is_windows_reserved_name(&suffix));
             let slash = format!("{prefix}/../{suffix}");
             let backslash = format!(r"{prefix}\..\{suffix}");
             prop_assert_eq!(CanonicalRelPath::parse(&slash), Err(PathError::TraversalSegment));
