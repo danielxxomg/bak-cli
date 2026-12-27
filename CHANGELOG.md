@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-26
+
+Minor feature release adding the optional `bak ui` terminal UI behind the off-by-default `ui` Cargo feature, a synthetic README showcase image, and a `bak-core` proptest stability fix.
+
+### Added
+
+- **Optional `bak ui` terminal UI (PR #55, `b857180`):** added `crates/bak-cli/src/tui/` (`app.rs`, `render.rs`, `mod.rs`, `tests.rs`) powered by `ratatui 0.30.2` and `crossterm 0.29.0` gated behind `ui` (**OFF by default**; `default = ["mcp"]` keeps both crates out of default builds). Pure Elm state machine (`Zeroizing<String>` `confirm_token` redacted in `Debug`), RAII `TerminalGuard` cleanup on drop/unwind, unconditionally redacted diffs (`show_secrets: false`, `interactive_tty: false`, never inspecting `file.hunk` when `file.redacted == true`), Doctor & two-phase RestoreConfirm views, narrow-terminal layout (`40x12`), interactive TTY check (exits `2` when piped), and CI `cargo test -p bak-cli --features ui --locked` across Linux, macOS, and Windows.
+- **README CLI/TUI showcase image (PR #56, `efa05dd`):** added `docs/showcase.png` (`1200x675`, synthetic data only) illustrating `bak init --dry-run`, `bak doctor`, `bak snap --if-changed`, redacted `bak diff`, and optional `bak ui` while preserving `mcp-name: io.github.danielxxomg/bak`.
+
+### Fixed
+
+- **`bak-core` traversal proptest flake (PR #57, `4d65ab8`):** added `prop_assume!(!is_windows_reserved_name(&prefix) && !is_windows_reserved_name(&suffix))` to `canonical_rel_path_rejects_parent_traversal_anywhere` in `crates/bak-core/src/types.rs` (matching `923786f`) so random `con`/`nul`/`com1`/`lpt1` segments no longer return `Err(ReservedDeviceName)` ahead of `Err(TraversalSegment)`.
+
+### Changed
+
+- **Release metadata:** bumped workspace version, internal crate path dependencies, `server.json`, and `Cargo.lock` (workspace crates only) to `2.2.0` without upgrading external dependencies.
+
 ## [2.1.0] - 2026-12-26
 
 Feature and hardening release adding Wave 2 onboarding/migration UX, echo-free interactive passphrase prompts, verified cross-OS harness paths, Windows static CRT packaging, embedded SBOMs, Clean Architecture decoupling, and automated supply-chain/DRY/coverage gates.

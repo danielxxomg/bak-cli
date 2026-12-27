@@ -1,6 +1,6 @@
 # Maintainer: danielxxomg <150471793+danielxxomg@users.noreply.github.com>
-# Template (current release line: 2.1.0): replace __PKGVER__ (Arch forbids
-# hyphens, e.g. 2.1.0) and __TAG__ (exact GitHub release version, e.g. 2.1.0),
+# Template (current release line: 2.2.0): replace __PKGVER__ (Arch forbids
+# hyphens, e.g. 2.2.0) and __TAG__ (exact GitHub release version, e.g. 2.2.0),
 # then run `updpkgsums` + `makepkg --printsrcinfo > .SRCINFO` before pushing to
 # AUR. Never commit placeholder checksums or invent hashes.
 
